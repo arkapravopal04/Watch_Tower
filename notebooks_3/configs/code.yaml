@@ -1,0 +1,40 @@
+# The orthogonal round (notebooks_3), fixed before any run; the reasoning is in notebooks_3/README.md.
+# NB10 copies this file into the data root's marker; any edit after NB10 needs a new data root and probe.
+seed: 0
+sizes: {train: 2000, dev: 500, memory: 256, dev_subset: 200, test: 1000, test_hard: 200}
+difficulty: normal          # 'hard' draws every split with the test_hard parameters
+eval_batch_size: null       # null keeps the main pilot's batch size
+
+# Fresh locked tests (the main study's were scored in NB6), and the gate's larger A test (seed + 1).
+fresh_test_seed: 20261129
+fresh_tests:
+  A: {test: 1000, test_hard: 200}
+  general: {test: 500, test_hard: 0}
+gate_tests: {A: 4000}
+
+methods: [sequential, protected_replay, protected, replay, random_q]   # sequential first: learnability stop
+seeds: [0, 1, 2]
+primary: protected_replay_s0   # the one candidate the gate judges
+
+# NB10: go only if, in every seed, M_A is at most max_start_accuracy on code dev200, overall and among
+# well-formatted answers (when at least min_format_ok_items are), and batch-1 agreement is at least
+# min_batch_agreement whenever at least min_correct_for_batch_check items are correct in either run.
+probe:
+  max_start_accuracy: 0.60
+  min_format_ok_items: 20
+  min_batch_agreement: 0.90
+  min_correct_for_batch_check: 5
+  batch_check_items: 64
+  allowed_changes:   # the only changes after a Stop, each with a full rerun of NB10; overlap never triggers one
+    - 'difficulty: hard (if M_A scores too high)'
+    - 'eval_batch_size: the next smaller size (if the batch check fails or evaluation runs out of memory)'
+  max_reruns: 2
+
+# NB11 stops ("not learnable at this budget", no retuning) if the first seed's sequential run gains less
+# than this on code dev over update 0.
+learnability: {min_dev_gain_pp: 5.0}
+
+# NB13 reading, on pcl's pooled-seed intervals: sequential's A interval entirely below margin_pp means
+# forgetting is present; entirely above means absent (protection cannot be assessed); else inconclusive.
+# Method level: the primary method's pooled A lower bound >= margin_pp, reported next to the gate.
+interpretation: {margin_pp: -2.0}
