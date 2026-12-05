@@ -109,3 +109,51 @@ def test_registry_choice_never_forgets_a_reservation(tmp_path):
             write_json(tmp_path / name / 'locked' / f'{index}.json', {'status': status})
     assert plan.latest_registry([tmp_path / 'clean', tmp_path / 'reserved']) == tmp_path / 'reserved'
     assert plan.latest_registry([tmp_path / 'reserved', tmp_path / 'done', tmp_path / 'clean']) == tmp_path / 'done'
+
+
+def test_hard_difficulty_respects_token_cap_audit_and_answer_diversity():
+    hard_bank = programs.generate({'train': 600, 'dev': 120}, seed=0, difficulty='hard')
+    assert all(programs.estimated_tokens(r['prompt'] + r['response']) <= programs.MAX_ESTIMATED_TOKENS for r in hard_bank)
+    summary, _ = audit(hard_bank, sample=6)
+    assert summary['passed'], summary['problems'][:5]
+    answers = {}
+    for record in hard_bank:
+        if record['split'] == 'train':
+            answers.setdefault(record['family'], []).append(record['reference']['output'])
+    for family, outputs in answers.items():
+        assert max(outputs.count(o) for o in set(outputs)) / len(outputs) < 0.20, family
+
+
+def test_stage_a_seeds_deduplicates_and_run_rows_tracks_early_stopping(tmp_path):
+    from pcl.io import write_json
+    from pclo import plan, summary
+
+    found = {'main': {'stages': [
+        {'stage': 'a', 'seed': 0, 'status': 'complete'},
+        {'stage': 'a', 'seed': 0, 'status': 'complete'},
+        {'stage': 'a', 'seed': 2, 'status': 'complete'},
+        {'stage': 'a', 'seed': 1, 'status': 'incomplete'},
+    ]}}
+    assert plan.stage_a_seeds(found) == [0, 2]
+
+    for idx, (method, sel_update, updates) in enumerate([
+        ('sequential', 35, [35, 70]),
+        ('protected', 70, [35, 70]),
+        ('replay', 35, [35]),
+    ]):
+        stage_dir = tmp_path / f'stage_{idx}'
+        write_json(stage_dir / method / 'selection.json', {
+            'update': sel_update, 'eligible': True, 'table': [{'update': u} for u in updates]})
+        write_json(stage_dir / method / 'merged' / 'run_manifest.json', {
+            'state': {'attempted_updates': updates[-1], 'nonpadding_tokens': 1000, 'tokens_by_skill': {'B': 1000}}})
+    stages = [
+        {'seed': 0, 'dir': tmp_path / 'stage_0', 'methods': {'sequential': {'status': 'complete'}}},
+        {'seed': 0, 'dir': tmp_path / 'stage_0', 'methods': {'sequential': {'status': 'complete'}}},  # duplicate
+        {'seed': 0, 'dir': tmp_path / 'stage_1', 'methods': {'protected': {'status': 'complete'}}},
+        {'seed': 0, 'dir': tmp_path / 'stage_2', 'methods': {'replay': {'status': 'complete'}}},
+    ]
+    rows = {r['method']: r for r in summary.run_rows(stages)}
+    assert len(summary.run_rows(stages)) == 3
+    assert rows['sequential']['early_stopped'] is True
+    assert rows['protected']['early_stopped'] is False
+    assert rows['replay']['early_stopped'] is False

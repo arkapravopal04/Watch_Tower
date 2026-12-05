@@ -123,7 +123,7 @@ def split(items: list[str]) -> list[list[str]]:
 
 
 def stage_a_seeds(found) -> list[int]:
-    return sorted(s['seed'] for s in found['main']['stages'] if s['stage'] == 'a' and s['status'] == 'complete')
+    return sorted({s['seed'] for s in found['main']['stages'] if s.get('stage') == 'a' and s.get('status') == 'complete'})
 
 
 def probe_tasks(found, settings=None) -> list[int]:
@@ -137,20 +137,26 @@ def decision(found) -> dict | None:
     return max(found['decisions'], key=lambda d: d.get('written', 0), default=None)
 
 
+def learnability_of(stage_dir, seed: int, settings=None) -> dict:
+    """Evaluate the preregistered learnability rule on one finished sequential stage directory."""
+    settings = settings or config()
+    rule = settings['learnability']
+    run = read_json(Path(stage_dir) / 'sequential' / 'merged' / 'run_manifest.json')
+    scores = {e['update']: e['sets']['B']['accuracy'] for e in run['evaluations']}
+    gain = 100 * (max(v for u, v in scores.items() if u > 0) - scores[0])
+    return {'seed': seed, 'best_dev_gain_pp': gain, 'min_gain_pp': rule['min_dev_gain_pp'],
+            'learnable': gain >= rule['min_dev_gain_pp'], 'scores': scores}
+
+
 def learnability(found, settings=None) -> dict | None:
     """The preregistered stop: once the first seed's sequential run is selected, is the skill learnable at all?"""
     settings = settings or config()
-    rule = settings['learnability']
     seed = settings['seeds'][0]
     stage = next((s for s in found['code_stages'] if s['seed'] == seed
                   and s['methods'].get('sequential', {}).get('status') == 'complete'), None)
     if stage is None:
         return None
-    run = read_json(stage['dir'] / 'sequential' / 'merged' / 'run_manifest.json')
-    scores = {e['update']: e['sets']['B']['accuracy'] for e in run['evaluations']}
-    gain = 100 * (max(v for u, v in scores.items() if u > 0) - scores[0])
-    return {'seed': seed, 'best_dev_gain_pp': gain, 'min_gain_pp': rule['min_dev_gain_pp'],
-            'learnable': gain >= rule['min_dev_gain_pp'], 'scores': scores}
+    return learnability_of(stage['dir'], seed, settings)
 
 
 def progress(registry) -> tuple[int, int]:

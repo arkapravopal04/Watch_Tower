@@ -89,7 +89,7 @@ def probe_seed(*, seed: int, model_config, stage_a, data_root, main_data, train_
         raise ValueError('the protection basis belongs to a different model')
     seed_everything(train.seed)
     attach_adapters(model, rank=rank, alpha=alpha, bases=protection['bases'])
-    if torch.cuda.is_available():
+    if next(model.parameters()).device.type == 'cuda':
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
 
     def encode(path):
@@ -109,6 +109,8 @@ def probe_seed(*, seed: int, model_config, stage_a, data_root, main_data, train_
             torch.cuda.empty_cache()
     del model
     gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     result = {'seed': seed, 'data_marker': file_hash(data_root / DATA_MARKER), 'eval_batch_size': study['eval_batch_size'],
               'code_dev200': _scores(scored), 'batch_check': batch_check,

@@ -61,16 +61,19 @@ def _probe_memory(model, records, pad_id, fraction: float) -> dict:
     """Peak memory of one forward/backward on the longest example without checkpointing."""
     from pcl.tokenization import collate
     import torch.nn.functional as F
-    if not torch.cuda.is_available():
+    device = next(model.parameters()).device
+    if device.type != 'cuda':
         return {'checkpointing': True, 'reason': 'no CUDA device'}
     longest = max(records, key=lambda r: len(r['input_ids']))
     rng = (torch.get_rng_state(), torch.cuda.get_rng_state_all())
+    was_training = model.training
+    model.train()
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     try:
-        batch = collate([longest], pad_id, next(model.parameters()).device)
+        batch = collate([longest], pad_id, device)
         with torch.autocast(device_type='cuda', dtype=torch.float16):
-            logits = model(input_ids=batch['input_ids'], attention_mask=batch['attention_mask']).logits
+            logits = model(input_ids=batch['input_ids'], attention_mask=batch['attention_mask'], use_cache=False).logits
         loss = F.cross_entropy(logits[:, :-1].float().reshape(-1, logits.shape[-1]), batch['labels'][:, 1:].reshape(-1),
                                ignore_index=-100, reduction='sum')
         loss.backward()
@@ -80,10 +83,11 @@ def _probe_memory(model, records, pad_id, fraction: float) -> dict:
         peak = None
     finally:
         model.zero_grad(set_to_none=True)
+        model.train(was_training)
         torch.set_rng_state(rng[0])
         torch.cuda.set_rng_state_all(rng[1])
         torch.cuda.empty_cache()
-    total = torch.cuda.get_device_properties(0).total_memory
+    total = torch.cuda.get_device_properties(device).total_memory
     # The optimizer state for the adapters (two FP32 moments) is small; keep a margin for it and fragmentation.
     fits = peak is not None and peak < fraction * total
     return {'checkpointing': not fits, 'probe_peak_bytes': peak, 'device_bytes': total, 'fraction': fraction,
@@ -225,7 +229,7 @@ def train_next(*, model_config, train_config, data, out, arm, seed, dev: dict, s
             print(f'[dev] update 0 reused from {reused}', flush=True)
         else:
             score()
-    guard = TimeGuard(session_seconds, reserve_seconds) if session_seconds else None
+    guard = TimeGuard(session_seconds, reserve_seconds) if session_seconds is not None else None
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     tokens_before, started, train_seconds = trainer.state['nonpadding_tokens'], time.perf_counter(), 0.0

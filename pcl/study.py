@@ -71,9 +71,11 @@ def select_checkpoint(run_dirs, *, primary, constraints=(), out=None) -> dict:
             ids = {r['id'] for r in current}
             if ids != set(references[name]):
                 raise ValueError(f'reference for {name} does not cover the same dev items')
-            delta = 100 * (_accuracy(current) - _accuracy(references[name].values()))
-            row['constraints'][name] = {'delta_pp': delta, 'margin_pp': margin, 'met': delta >= margin}
-            row['eligible'] &= delta >= margin
+            ref_rows = list(references[name].values())
+            delta = 100 * (sum(r['correct'] for r in current) - sum(r['correct'] for r in ref_rows)) / len(current)
+            met = delta >= margin - 1e-12
+            row['constraints'][name] = {'delta_pp': delta, 'margin_pp': margin, 'met': met}
+            row['eligible'] &= met
         table.append(row)
     if not table:
         raise ValueError('no scored checkpoint files found; keep checkpoints and score dev during training')
@@ -166,7 +168,7 @@ def evaluate_locked(registry_dir, artifact_ids, model_config, *, test_root, sear
     from .evaluate import evaluate, summarize
     from .hashing import model_hashes
     from .model_setup import load_model
-    deadline = time.monotonic() + session_seconds if session_seconds else None
+    deadline = time.monotonic() + session_seconds if session_seconds is not None else None
     registry = Registry(registry_dir)
     study = read_json(registry.root / 'study.json')
     unknown = [a for a in artifact_ids if a not in study['artifacts']]
@@ -178,7 +180,7 @@ def evaluate_locked(registry_dir, artifact_ids, model_config, *, test_root, sear
     seconds_per_item, results = None, {}
     for artifact_id in artifact_ids:
         status = {}
-        for path in (registry.root / 'locked').glob('*.json'):
+        for path in (registry.root / 'locked').glob(f'{artifact_id}__*.json'):
             record = read_json(path)
             status[(record['artifact_id'], record['data_hash'])] = record['status']
         pending = {name: path for name, path in tests.items()
@@ -190,19 +192,27 @@ def evaluate_locked(registry_dir, artifact_ids, model_config, *, test_root, sear
         if not pending:
             results[artifact_id] = {'already_completed': sorted(tests)}
             continue
+        def _can_start(name):
+            if deadline is None:
+                return True
+            remaining = deadline - time.monotonic() - reserve_seconds
+            estimate = sizes[name] * (seconds_per_item or 0) * 1.15
+            cold_floor = 3600 if sizes[name] <= 1000 else min(sizes[name] * 4.5, 18000)
+            return not ((seconds_per_item is None and remaining < cold_floor) or estimate > remaining)
+
+        if not any(_can_start(name) for name in pending):
+            results[artifact_id] = {name: 'deferred to the next session (not reserved)' for name in sorted(pending)}
+            continue
         patch = None if study['roles'][artifact_id].get('role') == 'base' else find_patch(study['artifacts'][artifact_id], search_roots)
         model, tokenizer, _ = load_model(config['path'], manifest_path=config['snapshot_manifest'],
                                          precision=config['precision'], device=config['device'],
                                          backend=config['backend'], patch=patch)
         hashes = model_hashes(model)
         summaries = {}
-        for name, path in sorted(pending.items()):
-            if deadline is not None:
-                remaining = deadline - time.monotonic() - reserve_seconds
-                estimate = sizes[name] * (seconds_per_item or 0)
-                if seconds_per_item is None and remaining < 3600 or estimate > remaining:
-                    summaries[name] = 'deferred to the next session (not reserved)'
-                    continue
+        for name, path in sorted(pending.items(), key=lambda kv: (sizes[kv[0]], kv[0])):
+            if not _can_start(name):
+                summaries[name] = 'deferred to the next session (not reserved)'
+                continue
             started = time.monotonic()
             reservation = registry.reserve_test(artifact_id, hashes, path)
             predictions = evaluate(model, tokenizer, read_jsonl(path), batch_size=batch_size,
@@ -217,7 +227,10 @@ def evaluate_locked(registry_dir, artifact_ids, model_config, *, test_root, sear
         results[artifact_id] = summaries
         del model
         import gc
+        import torch
         gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     deferred = any(isinstance(value, str) for summary in results.values() for value in summary.values())
     errors = any('error' in summary for summary in results.values())
     return {'complete': not deferred and not errors, 'results': results}

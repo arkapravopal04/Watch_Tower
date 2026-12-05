@@ -2,7 +2,9 @@
 # NB10 copies this file into the data root's marker; any edit after NB10 needs a new data root and probe.
 seed: 0
 sizes: {train: 2000, dev: 500, memory: 256, dev_subset: 200, test: 1000, test_hard: 200}
-difficulty: normal          # 'hard' draws every split with the test_hard parameters
+difficulty: hard            # 'hard' draws every split with the test_hard parameters.
+# Rerun 1 of 2 (2026-12-02): NB10's first probe stopped on room to learn, seed 0's M_A scored 0.605 > 0.60
+# on code dev200 (seeds 1 and 2: 0.580, 0.585); the preregistered change for that is difficulty: hard.
 eval_batch_size: null       # null keeps the main pilot's batch size
 
 # Fresh locked tests (the main study's were scored in NB6), and the gate's larger A test (seed + 1).

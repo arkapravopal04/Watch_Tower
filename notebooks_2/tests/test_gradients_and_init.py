@@ -205,3 +205,34 @@ def test_analyze_layer_on_a_known_low_rank_gradient():
     assert diagnostics['top_projected']['8'] == pytest.approx(1.0)
     assert diagnostics['zero_singular_in_basis'] == 2  # rank deficiency is reported, not hidden
     assert torch.allclose(bases['projected'].T @ bases['projected'], torch.eye(4), atol=1e-5)
+
+
+def test_select_on_grid_handles_exact_minus_2pp_boundary(tmp_path):
+    from pcl.io import file_hash, write_jsonl
+    from pclx.report import select_on_grid
+
+    def rows(correct_count, total=200):
+        return [{'id': f'item-{i}', 'correct': i < correct_count} for i in range(total)]
+
+    run_dir = tmp_path / 'run'
+    general_ref = rows(130)
+    # 58 -> 54 on n=200 previously produced 100 * (54/200 - 58/200) == -2.0000000000000004 < -2.0.
+    data = {
+        (0, 'A'): rows(58), (0, 'B'): rows(30), (0, 'general'): rows(130),
+        (35, 'A'): rows(54), (35, 'B'): rows(90), (35, 'general'): rows(126),  # exact -2.0 pp on both A and general
+        (70, 'A'): rows(53), (70, 'B'): rows(110), (70, 'general'): rows(130),  # -2.5 pp on A: ineligible
+    }
+    evaluations = []
+    for update in (0, 35, 70):
+        sets = {}
+        for name in ('A', 'B', 'general'):
+            rel = f'dev/update-{update:08d}/{name}.jsonl'
+            write_jsonl(run_dir / rel, data[(update, name)])
+            sets[name] = {'accuracy': sum(r['correct'] for r in data[(update, name)]) / 200,
+                          'predictions': rel, 'predictions_hash': file_hash(run_dir / rel)}
+        evaluations.append({'update': update, 'sets': sets})
+    run = {'manifest': {'complete': True, 'evaluations': evaluations}, 'runs': [run_dir]}
+    selected = select_on_grid(run, general_ref, retain_pp=-2.0, general_pp=-2.0)
+    assert selected['eligible'] is True and selected['update'] == 35
+    assert selected['table'][0]['eligible'] is True
+    assert selected['table'][1]['eligible'] is False

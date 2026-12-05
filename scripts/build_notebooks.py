@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 SETUP = '''# --- Setup (identical in every notebook; nothing to edit) --------------------
-import json, os, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 NOTEBOOK_STARTED = time.time()
 KAGGLE = Path(os.environ.get('PCL_KAGGLE_ROOT', '/kaggle'))   # override only for a local rehearsal
@@ -22,13 +22,14 @@ code_roots = sorted({p.parent for p in INPUT.rglob('pyproject.toml') if (p.paren
 assert len(code_roots) == 1, f'attach exactly one copy of the pcl code dataset; found {code_roots}'
 WORK = Path(os.environ.get('PCL_WORK', '/tmp/protected-cl'))
 if not WORK.exists():
-    shutil.copytree(code_roots[0], WORK, ignore=shutil.ignore_patterns('outputs', '__pycache__', '*.egg-info', '.pytest_cache'))
+    shutil.copytree(code_roots[0], WORK, ignore=shutil.ignore_patterns('.git', 'outputs', '__pycache__', '*.egg-info', '.pytest_cache'))
 sys.path.insert(0, str(WORK))   # `python -m pcl` runs from WORK, so no package install is needed
 
 import importlib.metadata as metadata
 def _version(name):
     try:
-        return tuple(int(x) for x in metadata.version(name).split('.')[:2])
+        parts = [int(m.group()) for part in metadata.version(name).split('.')[:2] if (m := re.match(r'\\d+', part))]
+        return tuple(parts) or (0,)
     except Exception:
         return (0,)
 needed = {'transformers': (4, 51), 'safetensors': (0, 4), 'accelerate': (1, 0), 'PyYAML': (6, 0)}
@@ -53,15 +54,16 @@ def on_gpus(commands, log_dir):
                    check=True, cwd=WORK)
 
 def show(path):
+    text = Path(path).read_text(encoding='utf-8')
     try:
         from IPython.display import Markdown, display
-        display(Markdown(Path(path).read_text()))
+        display(Markdown(text))
     except ImportError:
-        print(Path(path).read_text())
+        print(text)
 
 def remaining_seconds():
     """Session time left, from SESSION_HOURS in the first cell."""
-    return int(SESSION_HOURS * 3600 - (time.time() - NOTEBOOK_STARTED))
+    return max(0, int(SESSION_HOURS * 3600 - (time.time() - NOTEBOOK_STARTED)))
 
 found = kaggle.discover(INPUT, exclude=code_roots[0])
 print({key: len(value) for key, value in found.items()})'''
@@ -72,7 +74,7 @@ M0_CONFIG = kaggle.m0_config(MODEL, WORKING / 'configs' / 'm0.yaml')'''
 DATA_AND_PILOT = '''DATA = kaggle.one(found, 'data', 'NB2 output (data)')
 PILOT = kaggle.one(found, 'pilot', 'NB2 output (pilot)')
 SETTINGS = kaggle.study_settings(PILOT, WORKING / 'study.yaml')
-settings = yaml.safe_load(SETTINGS.read_text())
+settings = yaml.safe_load(SETTINGS.read_text(encoding='utf-8'))
 assert settings['precision_validated'], 'The pilot did not validate FP16. Read pilot/pilot_report.md first.'
 print(settings)'''
 
@@ -109,12 +111,13 @@ NOTEBOOKS = {
         code('''(WORKING / 'env').mkdir(exist_ok=True)
 pcl('check-env', '--out', WORKING / 'env' / 'environment.json')   # record the image before adding PEFT
 lock = subprocess.run([sys.executable, '-m', 'pip', 'freeze'], capture_output=True, text=True, check=True).stdout
-(WORKING / 'env' / 'requirements-lock.txt').write_text(lock)
+(WORKING / 'env' / 'requirements-lock.txt').write_text(lock, encoding='utf-8')
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'peft==0.18.0'], check=True)   # parity tests only
 result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-rs', '-p', 'no:cacheprovider',
                          '--basetemp', '/tmp/pytest'], cwd=WORK, capture_output=True, text=True)
-(WORKING / 'env' / 'pytest.log').write_text(result.stdout + result.stderr)
-print(result.stdout[-3000:])
+combined = result.stdout + result.stderr
+(WORKING / 'env' / 'pytest.log').write_text(combined, encoding='utf-8')
+print(combined[-3000:])
 assert result.returncode == 0, 'tests failed on this image; see env/pytest.log'
 pcl('smoke', '--out', WORKING / 'smoke')
 print('NB0 PASSED')'''),
@@ -236,7 +239,7 @@ REGISTRY = WORKING / 'registry'
 if not REGISTRY.exists():
     shutil.copytree(kaggle.latest_registry(found), REGISTRY)
 study = read_json(REGISTRY / 'study.json')
-batch = yaml.safe_load((kaggle.one(found, 'pilot', 'NB2 output') / 'study.yaml').read_text())['eval_batch_size']
+batch = yaml.safe_load((kaggle.one(found, 'pilot', 'NB2 output') / 'study.yaml').read_text(encoding='utf-8'))['eval_batch_size']
 artifacts = sorted(study['artifacts'])
 commands = [['evaluate-locked', '--registry', REGISTRY, '--artifact-id', *half, '--model-config', M0_CONFIG,
              '--test-root', TESTS, '--search', INPUT, '--batch-size', batch, '--session-seconds', remaining_seconds()]

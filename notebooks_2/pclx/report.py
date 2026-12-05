@@ -81,12 +81,17 @@ def select_on_grid(run, general_reference, *, retain_pp=-2.0, general_pp=-2.0) -
     points = [u for u in grid(run) if u > 0]
     if not run['manifest']['complete'] or not points:
         return None
-    a0 = accuracy(predictions(run, 0, 'A'))
-    g0 = accuracy(general_reference)
+    ref_a = predictions(run, 0, 'A')
+    ref_g = general_reference
+    c_a0 = sum(r['correct'] for r in ref_a)
+    c_g0 = sum(r['correct'] for r in ref_g)
     rows = []
     for u in points:
-        scores = {name: accuracy(predictions(run, u, name)) for name in SETS}
-        eligible = 100 * (scores['A'] - a0) >= retain_pp and 100 * (scores['general'] - g0) >= general_pp
+        preds = {name: predictions(run, u, name) for name in SETS}
+        scores = {name: accuracy(preds[name]) for name in SETS}
+        delta_a = 100 * (sum(r['correct'] for r in preds['A']) - c_a0) / len(preds['A'])
+        delta_g = 100 * (sum(r['correct'] for r in preds['general']) - c_g0) / len(preds['general'])
+        eligible = delta_a >= retain_pp - 1e-12 and delta_g >= general_pp - 1e-12
         rows.append({'update': u, 'eligible': eligible, **scores})
     pool = [r for r in rows if r['eligible']] or rows
     best = max(pool, key=lambda r: (r['B'], -r['update']))

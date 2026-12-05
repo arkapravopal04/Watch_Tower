@@ -56,16 +56,26 @@ NOTEBOOKS = {
         code(MODEL + '\n' + DATA_AND_PILOT),
         code('''BUILD_K256 = True   # the tier-3 arm protected_k256 needs it (~15 min per seed); False skips that arm
 # The add-on's tests (unit tests + the follow-up round in miniature, ~3 min of CPU) run while the GPUs work.
-tests = subprocess.Popen([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--basetemp', '/tmp/pytest-next',
-                          str(NEXT / 'tests')], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-tasks = plan.nb7_tasks(found_next, build_k256=BUILD_K256)
-queues = plan.balance(tasks)   # longest task first onto the less-loaded GPU
-print('NB7 tasks per GPU:', queues)
-commands = [['spectrum', '--search', INPUT, WORKING, '--exclude', code_roots[0], '--tasks', *queue,
-             '--model-config', M0_CONFIG, '--data-root', DATA, '--out', WORKING / 'spectrum'] for queue in queues]
-if commands:
-    pclx_on_gpus(commands, WORKING / 'logs')
-log = tests.communicate()[0]
+(WORKING / 'logs').mkdir(parents=True, exist_ok=True)
+test_log = WORKING / 'logs' / 'pytest-next.log'
+cpu_env = {**os.environ, 'CUDA_VISIBLE_DEVICES': ''}   # CPU tests must never claim VRAM while both T4s work
+with test_log.open('w', encoding='utf-8') as log_handle:
+    tests = subprocess.Popen([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--basetemp', '/tmp/pytest-next',
+                              str(NEXT / 'tests')], cwd=WORK, env=cpu_env, stdout=log_handle, stderr=subprocess.STDOUT, text=True)
+    try:
+        tasks = plan.nb7_tasks(found_next, build_k256=BUILD_K256)
+        queues = plan.balance(tasks)   # longest task first onto the less-loaded GPU
+        print('NB7 tasks per GPU:', queues)
+        commands = [['spectrum', '--search', INPUT, WORKING, '--exclude', code_roots[0], '--tasks', *queue,
+                     '--model-config', M0_CONFIG, '--data-root', DATA, '--out', WORKING / 'spectrum'] for queue in queues]
+        if commands:
+            pclx_on_gpus(commands, WORKING / 'logs')
+        tests.wait()
+    finally:
+        if tests.poll() is None:
+            tests.kill()
+            tests.wait()
+log = test_log.read_text(encoding='utf-8', errors='replace')
 print(log[-2000:])
 if tests.returncode != 0:
     for marker in [*WORKING.rglob('spectrum_summary.json'), *WORKING.rglob('k256_summary.json')]:

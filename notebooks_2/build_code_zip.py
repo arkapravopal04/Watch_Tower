@@ -21,7 +21,7 @@ def files():
         candidates = [path] if path.is_file() else sorted(p for p in path.rglob('*') if p.is_file())
         for candidate in candidates:
             parts = set(candidate.relative_to(ROOT).parts)
-            if parts & SKIP_PARTS or candidate.suffix in ('.pyc', '.zip') or candidate.name.endswith('.egg-info'):
+            if parts & SKIP_PARTS or candidate.suffix in ('.pyc', '.zip') or any(p.endswith('.egg-info') for p in parts):
                 continue
             yield candidate
 

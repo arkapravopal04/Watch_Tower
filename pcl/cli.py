@@ -165,7 +165,7 @@ def train(args):
 
     if dev_sets and trainer.state['attempted_updates'] == 0:
         score(trainer)  # identity adapters: exactly the starting model, the selection reference
-    guard = TimeGuard(args.session_seconds, args.reserve_seconds) if args.session_seconds else None
+    guard = TimeGuard(args.session_seconds, args.reserve_seconds) if args.session_seconds is not None else None
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()

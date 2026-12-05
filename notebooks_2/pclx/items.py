@@ -137,7 +137,7 @@ def replicate(found, *, seed, model_config, settings, data_root, out, updates=No
 
 def run_queue(found, items, *, session_seconds, out, **kwargs) -> list[dict]:
     """Run 'arm:seed' items in order until the session clock is spent."""
-    deadline = time.monotonic() + session_seconds if session_seconds else None
+    deadline = time.monotonic() + session_seconds if session_seconds is not None else None
     results = []
     for item in items:
         name, seed = item.rsplit(':', 1)

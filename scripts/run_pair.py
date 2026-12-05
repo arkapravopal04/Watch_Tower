@@ -36,9 +36,10 @@ def main():
             handle = (output / f'gpu{gpu}.log').open('w', encoding='utf-8')
             handles.append(handle)
             env = {**os.environ, 'CUDA_VISIBLE_DEVICES': str(gpu), 'TOKENIZERS_PARALLELISM': 'false',
-                   'PYTHONUNBUFFERED': '1'}
+                   'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8'}
             process = subprocess.Popen(json.loads(command), env=env, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                       stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace',
+                                       bufsize=1)
             processes.append(process)
             thread = threading.Thread(target=_pump, args=(process, handle, f'[gpu{gpu}]'), daemon=True)
             thread.start()

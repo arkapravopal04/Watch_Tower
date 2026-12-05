@@ -47,7 +47,7 @@ print({'code_data': [str(p) for p in found_code['data']], 'other_code_data': [st
        'stage_a_seeds': code_plan.stage_a_seeds(found_code)})'''
 
 ROUND_SETTINGS = '''SETTINGS = code_plan.round_settings(SETTINGS, WORKING / 'study_code.yaml')   # + this round's batch override, if any
-settings = yaml.safe_load(SETTINGS.read_text())
+settings = yaml.safe_load(SETTINGS.read_text(encoding='utf-8'))
 print('evaluation batch size:', settings['eval_batch_size'])'''
 
 NOTEBOOKS = {
@@ -68,9 +68,11 @@ NOTEBOOKS = {
         code(GPU_HOURS + SETUP + '\n' + ROUND_SETUP),
         code(MODEL + '\n' + DATA_AND_PILOT + '\n' + ROUND_SETTINGS),
         code('''# The add-on's quick tests first: a broken image fails here, before any GPU time is spent.
+cpu_env = {**os.environ, 'CUDA_VISIBLE_DEVICES': ''}   # CPU tests must never claim VRAM while both T4s work
 quick = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-m', 'not slow',
-                        '--basetemp', '/tmp/pytest-code-quick', str(ROUND / 'tests')], cwd=WORK, capture_output=True, text=True)
-print(quick.stdout[-1500:])
+                        '--basetemp', '/tmp/pytest-code-quick', str(ROUND / 'tests')],
+                       cwd=WORK, env=cpu_env, capture_output=True, text=True)
+print((quick.stdout + quick.stderr)[-1500:])
 assert quick.returncode == 0, 'the orthogonal-round add-on failed its quick tests on this image'
 if found_code['data']:
     CODE_DATA = code_plan.one(found_code, 'data', 'code data root')
@@ -81,19 +83,24 @@ else:
 assert (CODE_DATA / 'pclo_data_root.json').is_file(), 'the code bank failed its audit; see code_data/audit/'
 print('code items per family:', read_json(CODE_DATA / 'audit' / 'code' / 'audit.json')['by_family'])
 # The full suite (with this round in miniature, a few minutes of CPU) runs while the GPUs work.
-tests = subprocess.Popen([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--basetemp', '/tmp/pytest-code',
-                          str(ROUND / 'tests')], cwd=WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-try:
-    found_code = code_plan.discover([INPUT, WORKING], exclude=code_roots[0])
-    seeds = code_plan.probe_tasks(found_code)
-    commands = [['probe', *SEARCH, '--seeds', *queue, '--model-config', M0_CONFIG, '--settings', SETTINGS,
-                 '--out', WORKING / 'probe'] for queue in (seeds[0::2], seeds[1::2]) if queue]
-    if commands:
-        pclo_on_gpus(commands, WORKING / 'logs')
-    log = tests.communicate()[0]
-finally:
-    if tests.poll() is None:
-        tests.kill()
+(WORKING / 'logs').mkdir(parents=True, exist_ok=True)
+test_log = WORKING / 'logs' / 'pytest-code.log'
+with test_log.open('w', encoding='utf-8') as log_handle:
+    tests = subprocess.Popen([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '--basetemp', '/tmp/pytest-code',
+                              str(ROUND / 'tests')], cwd=WORK, env=cpu_env, stdout=log_handle, stderr=subprocess.STDOUT, text=True)
+    try:
+        found_code = code_plan.discover([INPUT, WORKING], exclude=code_roots[0])
+        seeds = code_plan.probe_tasks(found_code)
+        commands = [['probe', *SEARCH, '--seeds', *queue, '--model-config', M0_CONFIG, '--settings', SETTINGS,
+                     '--out', WORKING / 'probe'] for queue in (seeds[0::2], seeds[1::2]) if queue]
+        if commands:
+            pclo_on_gpus(commands, WORKING / 'logs')
+        tests.wait()
+    finally:
+        if tests.poll() is None:
+            tests.kill()
+            tests.wait()
+log = test_log.read_text(encoding='utf-8', errors='replace')
 print(log[-2000:])
 if tests.returncode != 0:
     for marker in [*WORKING.rglob('probe_summary.json'), *WORKING.rglob('pclo_data_root.json')]:
@@ -175,13 +182,15 @@ scored, total = 0, 0
 for role in ('gate', 'main'):   # the gate first: its decision is the round's outcome
     study = read_json(REGISTRY[role] / 'study.json')
     artifacts = sorted(study['artifacts'])
-    commands = [['evaluate-locked', '--registry', REGISTRY[role], '--artifact-id', *half, '--model-config', M0_CONFIG,
-                 '--test-root', TESTS[role], '--search', INPUT, '--batch-size', settings['eval_batch_size'],
-                 '--session-seconds', remaining_seconds()]
-                for half in (artifacts[0::2], artifacts[1::2]) if half]
-    on_gpus(commands, WORKING / 'logs' / role)
+    role_total = len(artifacts) * len(study['test_files'])
+    if code_plan.progress(REGISTRY[role])[0] < role_total and remaining_seconds() > 1800:
+        commands = [['evaluate-locked', '--registry', REGISTRY[role], '--artifact-id', *half, '--model-config', M0_CONFIG,
+                     '--test-root', TESTS[role], '--search', INPUT, '--batch-size', settings['eval_batch_size'],
+                     '--session-seconds', remaining_seconds()]
+                    for half in (artifacts[0::2], artifacts[1::2]) if half]
+        on_gpus(commands, WORKING / 'logs' / role)
     scored += code_plan.progress(REGISTRY[role])[0]
-    total += len(artifacts) * len(study['test_files'])
+    total += role_total
 print(scored, 'of', total, 'scored')'''),
         code('''if scored < total:
     print('Not finished: run NB13 again with this output attached as an extra input.')

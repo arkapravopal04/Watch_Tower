@@ -40,18 +40,22 @@ def well_formatted_change(candidate_rows, reference_rows):
 
 
 def run_rows(code_stages) -> list[dict]:
-    rows = []
+    rows, seen = [], set()
     for stage in code_stages:
         for method, info in stage['methods'].items():
             if info.get('status') != 'complete' or info.get('from_previous_session'):
                 continue
+            key = (stage['seed'], method)
+            if key in seen:
+                continue
+            seen.add(key)
             selection = read_json(stage['dir'] / method / 'selection.json')
             state = read_json(stage['dir'] / method / 'merged' / 'run_manifest.json')['state']
             tokens = state['nonpadding_tokens']
             rows.append({'seed': stage['seed'], 'method': method, 'updates': state['attempted_updates'],
                          'tokens': tokens, 'replay_share': state['tokens_by_skill'].get('A', 0) / tokens,
                          'selected_update': selection['update'], 'eligible': selection['eligible'],
-                         'early_stopped': selection['update'] == min(row['update'] for row in selection['table'])})
+                         'early_stopped': selection['update'] < max(row['update'] for row in selection['table'])})
     return sorted(rows, key=lambda r: (r['seed'], r['method']))
 
 
@@ -95,7 +99,7 @@ def summarize(*, main_registry, gate_registry, code_stages, probe_dirs, out, set
     for seed, probe in sorted(probes.items()):
         lines.append(f"| {seed} | {100 * probe['overlap']['code']['median_in_q']:.1f}% "
                      f"| {100 * probe['overlap']['aerospace_b']['median_in_q']:.1f}% "
-                     f"| {_interval(contrasts[f'sequential_s{seed}']['A'])} |")
+                     f"| {_interval(contrasts.get(f'sequential_s{seed}', {}).get('A'))} |")
     lines += ['', 'For comparison, the aerospace round (main README): sequential -7.7 pp, protected -2.2 pp, replay '
               '-1.3 pp (pooled point estimates), with about 83% of the aerospace-B gradient inside Q. Every method\'s '
               'pooled intervals are in report.md.']

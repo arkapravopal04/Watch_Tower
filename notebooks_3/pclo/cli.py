@@ -64,8 +64,9 @@ def probe_report(args):
     if missing:
         raise RuntimeError(f'seeds {missing} have no probe for this data root yet')
     nb7 = {}
-    for path in sorted(p for root in args.search for p in Path(root).rglob('spectrum.json')):
-        data = read_json(path)
+    search_roots = [Path(r) for r in args.search if Path(r).exists()]
+    for directory in plan._dirs(search_roots, 'spectrum.json', args.exclude):
+        data = read_json(directory / 'spectrum.json')
         if 'seed' in data and 'summary' in data:
             nb7[data['seed']] = data['summary']['median_in_q']
     return report(found['probes'], args.out, rule=plan.config()['probe'],
@@ -98,10 +99,18 @@ def queue(args):
                          data_root=data_root, stage_a_dir=_stage_a(found, seed), seed=seed, methods=[method],
                          out=out, previous=earlier, session_seconds=max(1.0, args.deadline - time.time()))
         status = result['methods'].get(method, {}).get('status', 'incomplete')
-        results.append({'item': item, 'status': status})
+        entry = {'item': item, 'status': status}
+        results.append(entry)
         gc.collect()
         if status != 'complete':
             break  # the session clock is spent; the next session resumes this item
+        settings = plan.config()
+        if seed == settings['seeds'][0] and method == 'sequential':
+            check = plan.learnability_of(out, seed, settings)
+            entry['learnable'] = check['learnable']
+            if not check['learnable']:
+                print(f'preregistered learnability stop: {check}', flush=True)
+                break
     return results
 
 

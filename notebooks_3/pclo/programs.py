@@ -404,7 +404,7 @@ def scenario(family: str, rng: random.Random, hard: bool) -> tuple:
         reference = {'output': output}
         response = '\n'.join(trace) + '\n' + format_answer(reference)
         prompt = PROMPT.format(source=source)
-        if estimated_tokens(PREFIXES[0] + prompt + response) > MAX_ESTIMATED_TOKENS:
+        if estimated_tokens(max(PREFIXES, key=len) + prompt + response) > MAX_ESTIMATED_TOKENS:
             continue
         return {'family': family, **params}, prompt, reference, response
     raise ValueError(f'{family}: no usable program in 100 draws')

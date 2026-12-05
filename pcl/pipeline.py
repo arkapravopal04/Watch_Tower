@@ -29,7 +29,7 @@ class _Stage:
         self.out.mkdir(parents=True, exist_ok=True)
         self.settings_path = settings
         self.settings = yaml.safe_load(Path(settings).read_text(encoding='utf-8'))
-        self.deadline = time.monotonic() + session_seconds if session_seconds else None
+        self.deadline = time.monotonic() + session_seconds if session_seconds is not None else None
 
     def finish(self, **result) -> dict:
         write_json(self.out / 'stage_summary.json', result)

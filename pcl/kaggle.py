@@ -24,8 +24,8 @@ SEEDS = (0, 1, 2)
 
 class TimeGuard:
     def __init__(self, session_seconds: float, reserve_seconds: float):
-        if not 0 < reserve_seconds < session_seconds:
-            raise ValueError("reserve must be positive and shorter than the session")
+        if reserve_seconds <= 0 or session_seconds < 0:
+            raise ValueError("reserve must be positive and session time nonnegative")
         self.deadline = time.monotonic() + session_seconds - reserve_seconds
 
     def should_stop(self) -> bool:
