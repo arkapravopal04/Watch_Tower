@@ -32,6 +32,9 @@
 !/docs/figures/early_training_loss.png
 !/docs/figures/gradient_concentration.png
 !/docs/figures/learning_vs_retention.png
+!/docs/figures/orthogonal_learning_vs_retention.png
+!/docs/figures/orthogonal_overlap_and_forgetting.png
+!/docs/figures/overlapped_vs_orthogonal_summary.png
 !/notebooks/NB0_check.ipynb
 !/notebooks/NB1_download.ipynb
 !/notebooks/NB2_data_and_pilot.ipynb

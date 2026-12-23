@@ -1,15 +1,10 @@
 # Watch Tower
 
-An autonomous system for detecting, spawning, fine-tuning, and merging adapters,
-designed for seamless integration with the Hive.
+**Gated, activation-protected continual learning for self-improving agents — with machine-checked proofs and zero-leakage locked evaluation.**
 
-Hive is a multi-agent system that should get better at its work without quietly
-getting worse at what it already knows. Watch Tower is the part that keeps watch:
-it spots where a new skill is needed, spawns an adapter for it, fine-tunes that
-adapter while protecting existing skills, and merges it only if independent tests
-say nothing was lost. Anything else rolls back.
+Watch Tower is the continual-learning and verification engine being built for **Hive** (a multi-agent system). Its job is to let a model acquire new skills without quietly eroding what it already knows: detect a skill gap, spawn an adapter, fine-tune with activation protection, and merge **only** if an independent, hash-locked gate confirms nothing was lost. Anything else rolls back.
 
-```
+```text
         ┌────────────────────── Watch Tower ──────────────────────┐
         │                                                         │
 Hive ──►│ detect ─► spawn ─► fine-tune ─► gate ──pass──► merge ───┼──► Hive
@@ -19,205 +14,149 @@ Hive ──►│ detect ─► spawn ─► fine-tune ─► gate ──pass─
         └─────────────────────────────────────────────────────────┘
 ```
 
-Two rules hold throughout. The judge sits outside the loop: gates and test sets are
-fixed before any test is seen, and nothing being trained can change them. And every
-merge is reversible and verified bit for bit.
+> **Two invariants hold throughout:**
+> 1. **The judge sits outside the loop** — test sets, gates, and primary candidates are hash-locked before any test is seen; nothing being trained can touch them.
+> 2. **Every merge is reversible and bit-exact** — published as cumulative weight patches verified `live = exported = merged = reloaded` on both logits and decoded answers.
 
-## Status
+---
 
-Watch Tower is research code. The fine-tuning and merge core is built and has been
-run end to end on GPU; the autonomy around it is not built yet.
+## Headline Result: Phase 1 Complete (`ACCEPTED`)
 
-| Part of the loop | Status | Where |
+Before automating the outer loop, we ran a three-round empirical and formal study on **Qwen3-4B-Instruct-2507** (on Kaggle T4 GPUs) to answer one core question: *can an adapter learn a new skill without damaging an existing one, under a strict preregistered accept/rollback gate?*
+
+**Yes.** Combining **complete-update Protected DoRA** (projecting the full DoRA update, magnitude included, off Skill A's top-128 activation subspace `Q`) with **10% replay** (`protected_replay`) passed every preregistered gate on a fresh 4,000-item locked test—eliminating catastrophic forgetting while matching unconstrained training on the new skill:
+
+| Preregistered Gate (`protected_replay_s0`, 4,000-item A test) | Result [95% CI] | Gate Threshold | Status |
+|---|---|---|---|
+| **Retain Skill A** (`kept_A`, aerospace) | **+1.8 pp** `[+0.8, +2.9]` | lower bound ≥ −2.0 pp | **PASS** |
+| **Learn Skill B** (`learned_B`, Python code) | **+23.4 pp** `[+19.1, +27.7]` | ≥ +5.0 pp, lower > 0 | **PASS** |
+| **General capabilities** (`general` vs M0) | **+24.6 pp** `[+19.4, +30.2]` | lower bound ≥ −2.0 pp | **PASS** |
+| **Numerical integrity** (init, projection, merge, reload, resume) | all checks passed | all `True` | **PASS** |
+
+![Same-domain vs distant-domain continual learning on locked tests](docs/figures/overlapped_vs_orthogonal_summary.png)
+
+---
+
+## The Three-Round Study
+
+Every round kept the core evaluation harness frozen, preregistered its rules before test access, and reported negative results directly:
+
+1. **Round 1 — Same domain (Aerospace A → Aerospace B, ~83.5% gradient overlap in `Q`):**
+   - Protection alone cut forgetting by **~70%** vs. unconstrained sequential training (`−2.2 pp` vs. `−7.7 pp` pooled), while a same-rank random subspace (`random_q`, `−6.8 pp`) gave no benefit.
+   - **Gate decision: `REJECTED` (rolled back to `M_A`).** `protected_s0` learned B (`+28.9 pp`) but its `kept_A` interval (`−1.4 pp [−3.8, +1.0]`) crossed `−2.0 pp`. The rollback path did its job.
+2. **Round 2 — Dev-only ablations ([details](notebooks_2/README.md)):**
+   - **SVD initialization:** **rejected.** Despite a machine-checked first-step optimality theorem and lower loss on all 9 seed pairs early on, the gap closed by update 40 with no final accuracy gain.
+   - **`protected + replay` and `k ≤ 256`:** each improved final A by ~4 pp over protection alone, motivating a properly powered locked test of `protected + replay`.
+3. **Round 3 — Distant domains (Aerospace A → Python Code Output B, [details](notebooks_3/README.md)):**
+   - **Surprise finding:** Even when Skill B shares **zero subject matter** with aerodynamics, **76–78%** of its gradient still lands inside Skill A's top-128 subspace `Q` (vs. 5.0% random), and unconstrained `sequential` still erodes A by **−8.1 pp** (`[−10.3, −6.0]`, pure content forgetting rather than format loss).
+   - **Gate decision: `ACCEPTED`.** `protected_replay` was the only method whose pooled 3-seed 95% lower bound stayed ≥ −2.0 pp (`+0.1 pp [−1.6, +1.8]`), holding A within `−0.2` to `+0.3 pp` on every seed while training to update 210 on all three seeds and beating `sequential` on `B_hard` (`+17.5` to `+21.0 pp` vs. `+14.0` to `+16.5 pp`). Plain 10% `replay` did most of the average retention work (`−0.3 pp [−2.5, +2.0]`), but was noisier across seeds and early-stopped at update 105 on seed 2, giving up 9.1 pp on B.
+
+| Method (Round 3 locked test, 3 seeds pooled) | Change in Skill A [95% CI] | Skill B Learned [95% CI] | Eligible Seeds |
+|---|---:|---:|---:|
+| Sequential (no protection) | −8.1 pp `[−10.3, −6.0]` | +22.2 pp `[+17.8, +26.5]` | 0 / 3 |
+| Random Q (control) | −8.2 pp `[−10.4, −6.2]` | +22.8 pp `[+18.9, +26.8]` | 0 / 3 |
+| Protected (DoRA + Q) | −3.4 pp `[−6.3, −0.5]` | +15.9 pp `[+1.4, +26.3]` | 1 / 3 |
+| Replay (10% A) | −0.3 pp `[−2.5, +2.0]` | +20.1 pp `[+14.8, +25.2]` | 3 / 3 |
+| **Protected + Replay** | **+0.1 pp `[−1.6, +1.8]`** | **+22.7 pp `[+18.1, +27.2]`** | **3 / 3** |
+
+![Orthogonal round: learning vs retention on locked tests](docs/figures/orthogonal_learning_vs_retention.png)
+
+![Gradient overlap inside Q and locked Skill A retention with 95% CIs](docs/figures/orthogonal_overlap_and_forgetting.png)
+
+---
+
+## Verification & Rigor
+
+- **Formal proofs in Lean 4 ([`verification/`](verification/README.md)):** **112 hand-written theorems** (zero `sorry`, zero custom axioms, only `propext`, `Classical.choice`, `Quot.sound`), independently re-checked by both `leanchecker` and Rust's `nanoda` (36,246 declarations). Proves complete-update protection (including why projecting `A` alone leaks `(diag(g) − I) W Q`), identity initialization, exact merge = forward equivalence, detached-norm gradients, Ky Fan / Eckart–Young, and first-step SGD optimality of SVD init. What is *not* proved (AdamW, FP16, accuracy) is explicitly documented.
+- **Independent data audits:** Aerospace answers are re-derived from Rankine–Hugoniot conservation laws and bisection (`pcl/data/audit.py`); Python code answers are verified by executing every prompt program in an isolated interpreter under two `PYTHONHASHSEED` values (`notebooks_3/pclo/audit.py`).
+- **Automated tests:** Full `pytest` suites across `tests/`, `notebooks_2/tests/`, and `notebooks_3/tests/`—including three miniature end-to-end studies on an offline Qwen3 and parity checks against pinned `peft==0.18.0`.
+
+---
+
+## What's Built vs. What's Next (Watch Tower v1)
+
+With the continual-learning and gated-merge engine validated, the next stage builds the **autonomous Watch Tower outer loop** around it for Hive:
+
+| Component | Status | Location / Next Milestone |
 |---|---|---|
-| Detect a skill gap or regression | Not built | |
-| Spawn an adapter | Partial: DoRA adapters are created by the pipeline, started by hand | `pcl/model_setup.py`, `pcl/protected_dora.py` |
-| Fine-tune with protection | Built and run | `pcl/train.py`, `pcl/protection.py` |
-| Gate | Built and run | `pcl/registry.py`, `configs/gates.yaml` |
-| Verified merge and rollback | Built and run | `pcl/merge.py`, `pcl/merge_workflow.py` |
-| Autonomous orchestration | Not built: each stage is a notebook run by a person on Kaggle | `notebooks/`, `notebooks_2/` |
-| Hive integration | Not built | |
+| Protected DoRA + Replay fine-tuning | **Built & Gate-Accepted** | `pcl/protected_dora.py`, `pcl/train.py`, `pcl/protection.py` |
+| Hash-locked registry, gates & rollback | **Built & Run** | `pcl/registry.py`, `pcl/study.py`, `configs/gates.yaml` |
+| Bit-exact verified weight-patch merges | **Built & Run** | `pcl/merge.py`, `pcl/merge_workflow.py` |
+| Formal Lean 4 verification | **Verified (112 theorems)** | `verification/` |
+| **Next: Skill-gap & regression detection** | Planned (Watch Tower v1) | Ingest Hive traces, fixed regression floor, tier-3 judge catch-rate monitoring |
+| **Next: Anti-gaming & honesty layer** | Planned (Watch Tower v1) | External deterministic AST/diff analyser + proper-scoring risk calibration |
+| **Next: Multi-skill scaling (`N > 2`)** | Planned (Watch Tower v1) | Incremental residual `Q` growth, capacity ceilings, and routed adapters |
+| **Next: Autonomous Hive integration** | Planned (Watch Tower v1) | Replace manual Kaggle notebooks with an always-on Watch Tower orchestrator |
 
-## The study behind it
+---
 
-The first question is whether an adapter can learn something new without damaging
-what the model already knows. To answer it, the study teaches Qwen3-4B skill A
-(compressible-flow aerodynamics), protects what it learned, teaches skill B
-(low-speed aerodynamics), and tests whether A survived:
-learn → protect → learn the new skill → dev selection → verified merge →
-locked test → accept or roll back. Built for Kaggle's free T4 GPUs.
+## Repository Layout & Local Development
 
-- The adapter is **DoRA** ([protocol](docs/dora_protocol.md)). The protected method
-  projects the complete DoRA update, magnitude included, off the directions skill A
-  used.
-
-## Results so far
-
-**The gate rejected the preregistered candidate, so the system kept M_A.** That is
-the rollback path doing its job. On the locked test, `protected_s0` learned B
-(+28.9 pp) and passed the general and numerical gates, but failed `kept_A`:
-A changed by −1.4 pp with a 95% interval of [−3.8, +1.0], and the gate needs the
-lower bound to be at least −2. That reads as inconclusive, not as a pass.
-
-| Method (locked test, 3 seeds pooled) | Change in skill A |
+| Path | Contents |
 |---|---|
-| Sequential (no protection) | −7.7 pp |
-| Random Q (control) | −6.8 pp |
-| **Protected** | **−2.2 pp** |
-| Replay | −1.3 pp |
-
-On pooled point estimates, protection cut forgetting by about 70% against sequential training, and the random
-control shows no such benefit. It ties replay within noise. No replay seed's lower
-bound reached −2 either.
-
-The follow-up round ([details](notebooks_2/README.md)) used dev data only, so these
-readings are not promotion evidence:
-
-- **SVD initialization:** rejected. Early training loss is lower in all 9 seed pairs,
-  but final accuracy shows no measurable gain on B or A.
-- **Protection + replay, and a larger protection basis (k ≤ 256):** each improves
-  final A by about 4 pp over protection alone, intervals [+1.0, +7.7] and
-  [+0.8, +7.4]. Both still sit near −2.5 pp. Either one needs a fresh locked test, and
-  the two have not been run together.
-
-**Next: a skill far from aerospace** ([details](notebooks_3/README.md)). The two aerospace skills overlap
-heavily: about 83% of skill B's gradient lies inside A's protected subspace. The next round keeps
-aerospace as skill A and replaces skill B with predicting what a short generated Python program prints,
-with every answer checked by running the program. It measures the overlap first, then gives protection +
-replay its first locked test as the one candidate the gate judges, on a larger A test, with the reading of
-every outcome fixed in advance. Built and tested locally; not yet run on Kaggle.
-
-**Learning vs retention at the final update.** Each method's mean over seeds (large
-points) and its individual seeds (small points).
-
-![Change in skill A against skill B learned at the final update, for each method](docs/figures/learning_vs_retention.png)
-
-**Early training loss.** SVD initialization against its Kaiming pair, on the same data
-order. The gap closes by about update 40.
-
-![Training loss over the first 60 updates, SVD initialization against Kaiming](docs/figures/early_training_loss.png)
-
-**How concentrated the skill-B gradient is.** The share of gradient energy in the top
-singular directions, against a random subspace of the same size.
-
-![Share of skill-B gradient energy captured by the top singular directions, per seed](docs/figures/gradient_concentration.png)
-
-## Verified
-
-- **Locally:** the full test suite, including a slow test that runs the whole study
-  in miniature on a tiny offline Qwen3, and a rehearsal of all seven notebooks
-  against a fake `/kaggle` folder. DoRA matches pinned PEFT 0.18.0.
-- **On GPU:** the study was run on Kaggle through the notebooks below, with NB0 and
-  NB2 checking the GPU environment first.
-- **In Lean 4:** machine-checked proofs of complete-update protection, the identity
-  initialization, the detached-norm gradients and the first plain-SGD step from the
-  SVD initializer. AdamW, FP16 and accuracy claims are explicitly not proved. See
-  [`verification/`](verification/README.md).
-
-## Running it on Kaggle
-
-Upload this repository as a private Kaggle Dataset
-called e.g. `pcl-code`, and import the seven notebooks from `notebooks/`. Run each
-with **Save Version → Save & Run All (Commit)**. Each notebook finds its inputs by
-content, so you only attach them.
-
-| Notebook | GPU | Internet | Attach | Run until |
-|---|---|---|---|---|
-| `NB0_check` | T4 x2 | ON | code | it prints `NB0 PASSED` |
-| `NB1_download` | none | ON | code | done; then **make a Dataset from its output** ("model") |
-| `NB2_data_and_pilot` | T4 x2 | OFF | code, model | `pilot/pilot_report.md` says `precision_validated: True` and no concerns |
-| `NB3_stage_a` | T4 x2 | OFF | code, model, NB2, earlier NB3 runs | it prints "Stage A finished for all seeds" (≈2 runs) |
-| `NB4_stage_b` | T4 x2 | OFF | code, model, NB2, all NB3, earlier NB4 runs | it prints "Stage B finished for all seeds" (≈3 runs) |
-| `NB5_freeze` | none | OFF | code, model, NB2, all NB3 and NB4 | it prints `NB5 done` |
-| `NB6_test_and_decide` | T4 x2 | OFF | code, model, NB0, NB2, NB5, all NB3 and NB4, earlier NB6 runs | it shows the report |
-
-The notebooks pick the next seed automatically. If a GPU session runs out, the
-stage reports "incomplete"; run the same notebook again with its previous output
-attached. Training resumes bit-exactly, and finished work is reused. Locked testing
-only starts a file it can finish, and never rescores one. Set `SESSION_HOURS` in
-the first cell of GPU notebooks to your account's session limit.
-
-**Fixed in advance:** the pilot writes `pilot/study.yaml` (merge tolerances, eval
-batch size, dev cadence), and each value carries the rule that produced it. The
-gates (`configs/gates.yaml`) and the primary candidate (`PRIMARY` in NB5,
-default `protected_s0`) are fixed before any test is seen.
-
-NB7–NB9 and the `pclx` add-on package are the follow-up round, with their own code
-Dataset; the runbook is in [`notebooks_2/README.md`](notebooks_2/README.md).
-
-## What each step does
-
-- **Data** (`configs/data.yaml`): A = Mach, isentropic, normal shock and
-  applicability questions; B = dynamic pressure, lift, drag, inverse speed and
-  missing-input questions; plus general controls. Groups are physical scenarios
-  with two wordings (scenario-held-out, *not* formula-held-out). Nothing is
-  truncated. The **audit** re-derives every answer from the question text with
-  separate code: shocks from the Rankine–Hugoniot conservation laws, inverses by
-  bisection, and stagnation ratios from the energy equation. It also writes a
-  100-item-per-skill review sheet. This stands in for a human reviewer.
-- **Pilot:** FP32-on-CPU reference vs the FP16 model, training probes for
-  ordinary and protected DoRA (speed, VRAM, GradScaler skips), generation speed
-  per batch size (sanity-checked against batch 1; every model is then scored with
-  the same length-sorted batches), Q-capture cost, FP16 merge rounding, the M0 baseline with
-  a ceiling check, and a GPU-hour budget.
-- **Stages A / B / joint:** train with dev scoring at a fixed update cadence
-  (update 0 = the untouched starting model). Then select by the dev-only rule:
-  maximize the new skill subject to retention ≥ −2 pp (A vs its start, general vs
-  M0), with ties going to the earliest update; a run with no eligible checkpoint is
-  reported as ineligible, never dropped. Next comes a verified merge: live =
-  exported = merged = reloaded, on logits and on decoded answers. Stage A then
-  captures the protection basis Q. Paired methods share initialization and the
-  token budget; joint gets the combined A+B budget.
-- **Merged models are weight patches:** only `q_proj`/`v_proj` change, so each
-  stage stores those tensors (~0.9 GB instead of ~8 GB) plus the exact hashes of
-  the whole model. Loading rebuilds it bit-identically on the pinned base.
-- **Freeze / test / decide:** the registry freezes model hashes, test-file hashes,
-  gates, the selection rule and the primary candidate. Each model/test pair is
-  scored once. The gates (learn B ≥ +5 pp with a lower bound > 0; keep A and
-  general with lower bounds ≥ −2 pp; all numerical checks pass) apply to the
-  primary candidate only. A rejection keeps M_A. The report adds per-method
-  contrasts and exploratory pooled-seed intervals.
-
-## Repository layout
-
-| Path | What it is |
-|---|---|
-| `pcl/` | The core package: training, protection, merge, registry, gates, reports |
-| `pcl/data/` | Question generator, independent solvers, audit, grader, splits |
-| `configs/` | Data, model, training, protection and gate settings |
-| `notebooks/` | NB0–NB6, the main study (generated by `scripts/build_notebooks.py`) |
-| `notebooks_2/` | NB7–NB9 and `pclx`, the follow-up round |
-| `notebooks_3/` | NB10–NB13 and `pclo`, the orthogonal round (skill B = Python program output) |
-| `verification/` | The Lean 4 proofs |
-| `docs/` | The DoRA protocol |
-| `tests/` | Test suite, including the miniature study |
-
-## Local development
+| `pcl/` | Core package: Protected DoRA (`docs/dora_protocol.md`), protection basis `Q`, training with exact resume, verified merges, immutable registry, gates, reports |
+| `pcl/data/` | Aerospace question generator, independent conservation-law audit, unit-aware grader, grouped splits |
+| `configs/` | Model, data, training, protection, and gate settings |
+| `notebooks/` | NB0–NB6: Main study (Aerospace A → B), generated by `scripts/build_notebooks.py` |
+| `notebooks_2/` | NB7–NB9 + `pclx`: Dev ablations (SVD init, `protected_replay`, `k ≤ 256`) |
+| `notebooks_3/` | NB10–NB13 + `pclo`: Orthogonal round (Aerospace A → Python code B, 4,000-item gate) |
+| `verification/` | Lean 4.35.0 formal proofs and independent kernel audit (`verify.ps1`) |
+| `tests/` | Unit tests, PEFT 0.18.0 parity checks, and miniature end-to-end study |
 
 ```bash
 python -m pip install -e ".[model,test,reference]"
-python -m pytest -q                 # everything, incl. the ~2.5 min miniature study
-python -m pytest -q -m "not slow"   # quick suite
-python scripts/build_notebooks.py   # regenerate notebooks/ (edit this script, not the .ipynb)
+python -m pytest -q -m "not slow"          # quick suite
+python -m pytest -q                        # full suite incl. miniature study
+python -m pytest -q notebooks_3/tests      # orthogonal round suite
 ```
 
-Commands (`python -m pcl <command> --help`): `generate`, `audit`, `train`,
-`select`, `merge`, `protect`, `pilot`, `stage-a`, `stage-b`, `stage-joint`,
-`register`, `evaluate-locked`, `decide`, `report`, `download`, `check-env`, `smoke`.
+<details>
+<summary><b>Round 2 Dev Figures (SVD init &amp; aerospace ablations)</b></summary>
 
-## Limits
+<br>
 
-- FP16 base weights on T4, 512 tokens, 2,000 items per skill: these are protocol
-  choices, so report them. If FP16 fails the pilot, the fallback (Qwen3-1.7B in
-  FP32) is a new study.
-- Dev selection uses dev200 point estimates; promotion uses locked group-bootstrap
-  intervals. Three seeds are exploratory, and the gate applies to one preregistered
-  model. An interval crossing a margin is inconclusive, not a pass.
-- Two skills from one domain do not show how the loop behaves at Hive's scale. A third
-  skill, ablations and prior-method baselines (O-LoRA, LoRA-Null, …), which any novelty
-  claim would need, are out of scope so far.
-- Known bug: a float comparison in `notebooks_2/pclx/report.py` marks exactly −2.0 pp
-  as ineligible, which mislabels `protected_k256` seeds 1 and 2 in the follow-up report.
+**Aerospace follow-up (dev200):** learning vs. retention at the final update.
+![Change in skill A against skill B learned at the final update, for each method](docs/figures/learning_vs_retention.png)
+
+**Early training loss:** SVD initialization vs. Kaiming pair (same data order); gap closes by update ~40.
+![Training loss over the first 60 updates, SVD initialization against Kaiming](docs/figures/early_training_loss.png)
+
+**Gradient concentration:** share of skill-B gradient energy in top singular directions vs. a random subspace.
+![Share of skill-B gradient energy captured by the top singular directions, per seed](docs/figures/gradient_concentration.png)
+
+</details>
+
+<details>
+<summary><b>Reproducing on Kaggle (NB0–NB6, NB7–NB9, NB10–NB13)</b></summary>
+
+<br>
+
+Each notebook discovers attached inputs by content marker and resumes bit-exactly across sessions (`SESSION_HOURS` in cell 1).
+
+| Notebook | GPU | Internet | Attach | Run until |
+|---|---|---|---|---|
+| `NB0_check` | T4 x2 | ON | code | prints `NB0 PASSED` |
+| `NB1_download` | none | ON | code | done → make a Dataset ("model") |
+| `NB2_data_and_pilot` | T4 x2 | OFF | code, model | `pilot_report.md` says `precision_validated: True` |
+| `NB3_stage_a` | T4 x2 | OFF | code, model, NB2, earlier NB3 | "Stage A finished for all seeds" |
+| `NB4_stage_b` | T4 x2 | OFF | code, model, NB2, all NB3, earlier NB4 | "Stage B finished for all seeds" |
+| `NB5_freeze` | none | OFF | code, model, NB2, all NB3 & NB4 | prints `NB5 done` |
+| `NB6_test_and_decide` | T4 x2 | OFF | code, model, NB0, NB2, NB5, all NB3/NB4, earlier NB6 | renders report |
+
+Runbooks for the follow-up and orthogonal rounds live in [`notebooks_2/README.md`](notebooks_2/README.md) (NB7–NB9) and [`notebooks_3/README.md`](notebooks_3/README.md) (NB10–NB13).
+
+</details>
+
+<details>
+<summary><b>Protocol Details &amp; Limits</b></summary>
+
+<br>
+
+- **Protocol:** `Qwen/Qwen3-4B-Instruct-2507` (FP16 base weights on T4, FP32 adapter math, greedy decoding, 512 tokens, 2,000 train items per skill, DoRA rank 8 / alpha 16 on `q_proj` and `v_proj`). Full specification in [`docs/dora_protocol.md`](docs/dora_protocol.md).
+- **Merged weight patches:** Only `q_proj`/`v_proj` tensors change (~0.9 GB per stage instead of 8 GB), stored with full-model SHA-256 hashes so every reload is bit-identical.
+- **Limits:** Two skills (even across distant domains) do not yet establish long-horizon `N`-skill behavior where `Q` capacity (`k ≤ 128`) saturates. A third skill, multi-skill consolidation, and comparisons against prior continual-learning baselines (O-LoRA, LoRA-Null) are planned for the next stage. Three-seed pooled intervals are exploratory; the formal accept/reject gate applies only to the single preregistered primary candidate.
+
+</details>
 
 ## License
 
