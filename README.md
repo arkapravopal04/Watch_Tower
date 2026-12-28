@@ -2,7 +2,7 @@
 
 **Gated continual learning for self-improving agents, backed by locked tests and machine-checked Lean 4 proofs.**
 
-Watch Tower is the continual learning and verification engine for **Hive** (a multi-agent system). It lets a model learn new skills without quietly losing what it already knows. It detects a skill gap, spawns an adapter, fine-tunes with activation protection, and merges the update only when an independent locked gate confirms nothing was lost. Anything else rolls back.
+Watch Tower is the continual learning and verification engine for **Hive** (a multi-agent system). It lets a model learn new skills without quietly losing what it already knows. It is designed to detect a skill gap, spawn an adapter, fine-tune it with activation protection, and merge the update only when an independent locked gate confirms nothing was lost. Anything else rolls back. Fine-tuning, the gate, merge and rollback are built; detection and autonomous spawning [come next](#what-is-built-and-what-comes-next).
 
 ```text
         ┌────────────────────── Watch Tower ──────────────────────┐
@@ -16,7 +16,7 @@ Hive ──►│ detect ─► spawn ─► fine-tune ─► gate ──pass─
 
 Two rules hold throughout:
 1. **The judge sits outside the loop.** Test sets, gates, and the primary candidate are hash-locked before any test is seen. Nothing being trained can touch them.
-2. **Every merge is reversible and bit-exact.** Accepted models are published as cumulative weight patches verified `live = exported = merged = reloaded` on both logits and decoded answers.
+2. **Every merge is verified and reversible.** Accepted models are published as cumulative weight patches. Live, exported and merged models must agree on logits and answers within preset FP16 rounding tolerances, and a reloaded patch must match exactly.
 
 ---
 
@@ -24,7 +24,7 @@ Two rules hold throughout:
 
 Before building the autonomous outer loop, we ran a three-round study on **Qwen3-4B-Instruct-2507** (on Kaggle T4 GPUs) to answer one core question: can an adapter learn a new skill without damaging an existing one, under a strict preregistered accept/rollback gate?
 
-**Yes.** Combining complete-update **Protected DoRA** (projecting the full DoRA update, magnitude included, off Skill A's top-128 activation subspace `Q`) with **10% replay** (`protected_replay`) passed every preregistered gate on a fresh 4,000-item locked test. It eliminated catastrophic forgetting while matching unconstrained training on the new skill.
+**Yes.** Combining complete-update **Protected DoRA** (projecting the full DoRA update, magnitude included, off Skill A's top-128 activation subspace `Q`) with **10% replay** (`protected_replay`) passed every preregistered gate on a fresh 4,000-item locked test. It showed no measurable loss of Skill A while learning the new skill about as well as unconstrained training.
 
 | Preregistered Gate (`protected_replay_s0`, 4,000-item A test) | Result [95% CI] | Gate Threshold | Status |
 |---|---|---|---|
@@ -32,6 +32,8 @@ Before building the autonomous outer loop, we ran a three-round study on **Qwen3
 | **Learn Skill B** (`learned_B`, Python code) | **+23.4 pp** `[+19.1, +27.7]` | ≥ +5.0 pp, lower > 0 | **PASS** |
 | **General capabilities** (`general` vs M0) | **+24.6 pp** `[+19.4, +30.2]` | lower bound ≥ -2.0 pp | **PASS** |
 | **Numerical integrity** (init, projection, merge, reload, resume) | all checks passed | all `True` | **PASS** |
+
+**Read the gains with this in mind.** All models answer under a 512-token limit, and the untouched model often runs past it. On the items it did finish, it scored higher than the trained models (aerospace 79% vs 53%, code 84% vs 78%, `protected_replay` averaged over 3 seeds). Part of each measured gain is therefore learning to answer briefly. Those items are a selected subset, and a longer limit for the untouched model has not been tested. The retention comparisons are unaffected, since every method starts from the same `M_A`.
 
 ![Skill A retention across same-domain and distant-domain transfers](docs/figures/overlapped_vs_orthogonal_summary.png)
 
@@ -42,7 +44,7 @@ Before building the autonomous outer loop, we ran a three-round study on **Qwen3
 Every round kept the core evaluation harness frozen, fixed its rules before any test access, and reported negative results directly.
 
 1. **Round 1: Same domain (Aerospace A to Aerospace B, 83.5% gradient overlap in `Q`).**
-   Protection alone cut forgetting by about 70% compared to unconstrained sequential training (-2.2 pp vs -7.7 pp pooled). A same-rank random subspace (`random_q`, -6.8 pp) gave no benefit. The gate **rejected** `protected_s0` (-1.4 pp `[-3.8, +1.0]` crossed the -2.0 pp floor) and rolled back to `M_A`, proving the rollback path works.
+   Protection alone cut forgetting by about 70% compared to unconstrained sequential training (-2.2 pp vs -7.7 pp pooled). A same-rank random subspace (`random_q`, -6.8 pp) gave little benefit. The gate **rejected** `protected_s0` (-1.4 pp `[-3.8, +1.0]` crossed the -2.0 pp floor) and rolled back to `M_A`, proving the rollback path works.
 
 2. **Round 2: Dev-only ablations ([details](notebooks_2/README.md)).**
    **SVD initialization was rejected.** Despite a machine-checked first-step optimality proof and lower early loss across all 9 seed pairs, the gap closed by update 40 with no final accuracy gain. Both `protected + replay` and a larger basis (`k ≤ 256`) improved final A by about 4 pp over protection alone, motivating a powered locked test of `protected + replay`.
@@ -50,7 +52,7 @@ Every round kept the core evaluation harness frozen, fixed its rules before any 
 3. **Round 3: Distant domains (Aerospace A to Python Code Output B, [details](notebooks_3/README.md)).**
    Even when Skill B shares no subject matter with aerodynamics, **76% to 78%** of its gradient still lands inside Skill A's top-128 subspace `Q` (compared to 5.0% for a random subspace). Plain sequential training still erodes Skill A by **-8.1 pp** (`[-10.3, -6.0]`), and almost all of it is real content forgetting rather than format loss.
 
-   On the locked test, **`protected_replay` was accepted.** It was the only method whose pooled 3-seed 95% lower bound stayed above -2.0 pp (`+0.1 pp [-1.6, +1.8]`). It held Skill A within -0.2 to +0.3 pp on all three seeds, trained to update 210 on every seed, and beat sequential training on `B_hard` (+17.5 to +21.0 pp vs +14.0 to +16.5 pp). Plain 10% replay did most of the average retention work (-0.3 pp pooled), but it was noisier across seeds and early-stopped at update 105 on seed 2, giving up 9.1 pp on Skill B.
+   On the locked test, **`protected_replay` was accepted.** It was the only method whose pooled 3-seed 95% lower bound stayed above -2.0 pp (`+0.1 pp [-1.6, +1.8]`). It held Skill A within -0.2 to +0.3 pp on all three seeds, trained to update 210 on every seed, and scored higher than sequential training on `B_hard` on all three seeds (+17.5 to +21.0 pp vs +14.0 to +16.5 pp), though each seed's 95% interval for that difference includes zero. Plain 10% replay did most of the average retention work (-0.3 pp pooled), but it was noisier across seeds and early-stopped at update 105 on seed 2, scoring 9.1 pp lower on Skill B than protected + replay on the same seed.
 
 | Method (Round 3 locked test, 3 seeds pooled) | Change in Skill A [95% CI] | Skill B Learned [95% CI] | Eligible Seeds |
 |---|---:|---:|---:|
@@ -82,7 +84,7 @@ With the continual learning and gated merge core verified, the next phase builds
 |---|---|---|
 | Protected DoRA + Replay fine-tuning | **Built and Gate-Accepted** | `pcl/protected_dora.py`, `pcl/train.py`, `pcl/protection.py` |
 | Hash-locked registry, gates, and rollback | **Built and Run** | `pcl/registry.py`, `pcl/study.py`, `configs/gates.yaml` |
-| Bit-exact verified weight-patch merges | **Built and Run** | `pcl/merge.py`, `pcl/merge_workflow.py` |
+| Verified weight-patch merges | **Built and Run** | `pcl/merge.py`, `pcl/merge_workflow.py` |
 | Formal Lean 4 verification | **Verified (112 theorems)** | `verification/` |
 | Skill-gap and regression detection | Next (Watch Tower v1) | Ingest Hive traces, fixed regression floor, judge catch-rate logging |
 | Anti-gaming and honesty layer | Next (Watch Tower v1) | External deterministic AST/diff analyser and proper-scoring calibration |
@@ -155,7 +157,7 @@ Runbooks for the follow-up and orthogonal rounds live in [`notebooks_2/README.md
 
 - **Protocol:** `Qwen/Qwen3-4B-Instruct-2507` (FP16 base weights on T4, FP32 adapter math, greedy decoding, 512 tokens, 2,000 train items per skill, DoRA rank 8 and alpha 16 on `q_proj` and `v_proj`). Full specification in [`docs/dora_protocol.md`](docs/dora_protocol.md).
 - **Merged weight patches:** Only `q_proj` and `v_proj` tensors change (~0.9 GB per stage instead of 8 GB), stored with full-model SHA-256 hashes so every reload is bit-identical.
-- **Limits:** Two skills (even across distant domains) do not yet show long-horizon `N`-skill behavior where `Q` capacity (`k ≤ 128`) saturates. A third skill, multi-skill consolidation, and comparisons against prior continual-learning baselines (O-LoRA, LoRA-Null) are planned for the next stage. Three-seed pooled intervals are exploratory, and the formal accept/reject gate applies only to the single preregistered primary candidate.
+- **Limits:** The data is synthetic and train and test share question templates. Skill A is weak in absolute terms (about 29%), most of it from the yes/no question family. Two skills (even across distant domains) do not yet show long-horizon `N`-skill behavior where `Q` capacity (`k ≤ 128`) saturates. A third skill, multi-skill consolidation, and comparisons against prior continual-learning baselines (O-LoRA, LoRA-Null) are planned for the next stage. Three-seed pooled intervals are exploratory, and the formal accept/reject gate applies only to the single preregistered primary candidate.
 
 </details>
 
