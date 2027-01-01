@@ -31,10 +31,10 @@
 !/docs/dora_protocol.md
 !/docs/figures/early_training_loss.png
 !/docs/figures/gradient_concentration.png
+!/docs/figures/gradient_overlap.png
 !/docs/figures/learning_vs_retention.png
-!/docs/figures/orthogonal_learning_vs_retention.png
-!/docs/figures/orthogonal_overlap_and_forgetting.png
-!/docs/figures/overlapped_vs_orthogonal_summary.png
+!/docs/figures/learning_vs_retention_round3.png
+!/docs/figures/retention_by_round.png
 !/notebooks/NB0_check.ipynb
 !/notebooks/NB1_download.ipynb
 !/notebooks/NB2_data_and_pilot.ipynb
@@ -115,6 +115,7 @@
 !/pcl/train.py
 !/pyproject.toml
 !/scripts/build_notebooks.py
+!/scripts/make_figures.py
 !/scripts/run_pair.py
 !/tests/conftest.py
 !/tests/test_checkpoint_selection.py
@@ -149,3 +150,18 @@
 !/verification/lakefile.toml
 !/verification/lean-toolchain
 !/verification/verify.ps1
+
+# Study reports
+!/results/
+!/results/round1/
+!/results/round2_dev/
+!/results/round3/
+!/results/round1/report.md
+!/results/round2_dev/report.md
+!/results/round2_dev/spectrum_report.md
+!/results/round2_dev/early_training_loss.png
+!/results/round2_dev/learning_vs_retention.png
+!/results/round2_dev/gradient_concentration.png
+!/results/round3/probe_report.md
+!/results/round3/report.md
+!/results/round3/summary.md

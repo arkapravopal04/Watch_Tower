@@ -1,7 +1,15 @@
-# Follow-up round: SVD initialization, protection + replay, a larger protection basis
+# Round 2: SVD initialization, protection + replay, a larger protection basis
+
+> **Finished (dev data only).** SVD initialization lowered the early training loss but gave no better final accuracy.
+> Adding replay to protection kept 4.2 pp `[+1.0, +7.7]` more of skill A than protection alone, and up to 256
+> directions kept 4.0 pp `[+0.8, +7.4]` more. Protection + replay then went to a locked test in
+> [Round 3](../notebooks_3/README.md). Full numbers: [report](../results/round2_dev/report.md) and
+> [gradient spectrum](../results/round2_dev/spectrum_report.md).
+>
+> The rest of this page is the plan and runbook, in the words used before the results were in. "Main study" means Round 1.
 
 The main study (notebooks/ NB0–NB6) is **not touched**. Its code, configs and
-notebooks are unchanged. This round adds an add-on package (`pclx/`) that
+notebooks are unchanged. This round is an add-on package (`pclx/`) that
 imports `pcl`, three notebooks (NB7–NB9), and its own code Dataset.
 
 ## The questions

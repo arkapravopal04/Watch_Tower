@@ -1,131 +1,210 @@
 # Watch Tower
 
-**Gated continual learning for self-improving agents, backed by locked tests and machine-checked Lean 4 proofs.**
+**Teach a model a new skill, check that it hasn't lost an old one, and only then merge it.**
 
-Watch Tower is the continual learning and verification engine for **Hive** (a multi-agent system). It lets a model learn new skills without quietly losing what it already knows. It is designed to detect a skill gap, spawn an adapter, fine-tune it with activation protection, and merge the update only when an independent locked gate confirms nothing was lost. Anything else rolls back. Fine-tuning, the gate, merge and rollback are built; detection and autonomous spawning [come next](#what-is-built-and-what-comes-next).
+Watch Tower is the continual-learning part of **Hive**, a multi-agent system I am building. The goal is a loop that notices a weak skill, trains an adapter for it, and merges the adapter only if a locked test shows nothing important was lost. If the test fails, the model rolls back.
+
+The training, gate, merge and rollback steps are built and tested here. Noticing weak skills and starting adapters automatically [come next](#what-is-built-and-what-comes-next).
 
 ```text
         ┌────────────────────── Watch Tower ──────────────────────┐
-        │                                                         │
-Hive ──►│ detect ─► spawn ─► fine-tune ─► gate ──pass──► merge ───┼──► Hive
-        │                       ▲          │                      │
-        │                  protect old     └──fail──► roll back   │
-        │                     skills                              │
+        │  (planned)  (planned)                                   │
+Hive ──►│  detect ──► spawn ──► fine-tune ──► gate ──pass─► merge ┼──► Hive
+        │                           ▲          │                  │
+        │                      protect old     └──fail─► roll back│
+        │                        skills                           │
         └─────────────────────────────────────────────────────────┘
 ```
 
-Two rules hold throughout:
-1. **The judge sits outside the loop.** Test sets, gates, and the primary candidate are hash-locked before any test is seen. Nothing being trained can touch them.
-2. **Every merge is verified and reversible.** Accepted models are published as cumulative weight patches. Live, exported and merged models must agree on logits and answers within preset FP16 rounding tolerances, and a reloaded patch must match exactly.
+## The short version
+
+I taught **Qwen3-4B-Instruct-2507** one skill, then a second one, and measured how much of the first it forgot.
+
+- **Plain fine-tuning forgets.** The old skill dropped by about 8 points, even when the new skill came from a different field.
+- **Replay did most of the work.** Mixing in 10% old examples brought the average loss down to 1.3 points in Round 1 and 0.3 in Round 3.
+- **Protection helps, but wasn't enough alone.** Blocking changes along the directions the old skill uses cut the loss, but that version failed the gate in Round 1.
+- **Both together passed in Round 3.** Protection + replay was the candidate I named in advance. It learned the new skill (+23.4 points) with no measurable loss of the old one.
+
+This is a careful test of known ideas, not a new method. It is also small: one model, synthetic data and three seeds. Please read the [limits](#limits) before quoting a number.
+
+![Change in the old skill for each method in Rounds 1 and 3, with 95% intervals and the minus 2 limit](docs/figures/retention_by_round.png)
 
 ---
 
-## Headline Result: Phase 1 Complete (ACCEPTED)
+## How it works
 
-Before building the autonomous outer loop, we ran a three-round study on **Qwen3-4B-Instruct-2507** (on Kaggle T4 GPUs) to answer one core question: can an adapter learn a new skill without damaging an existing one, under a strict preregistered accept/rollback gate?
+**The names used in this repo.** `M0` is the untouched model. Skill A is the old skill, and `M_A` is the model after learning it. Skill B is the new skill. "pp" means percentage points.
 
-**Yes.** Combining complete-update **Protected DoRA** (projecting the full DoRA update, magnitude included, off Skill A's top-128 activation subspace `Q`) with **10% replay** (`protected_replay`) passed every preregistered gate on a fresh 4,000-item locked test. It showed no measurable loss of Skill A while learning the new skill about as well as unconstrained training.
+**Protection.** After skill A is learned, I record the inputs that the query and value weights see on skill A examples and keep their main directions, `Q` (at most 128 of 2,560 per layer). The new adapter is a DoRA (rank 8), and its whole weight change, magnitude included, is projected away from `Q`:
 
-| Preregistered Gate (`protected_replay_s0`, 4,000-item A test) | Result [95% CI] | Gate Threshold | Status |
-|---|---|---|---|
-| **Retain Skill A** (`kept_A`, aerospace) | **+1.8 pp** `[+0.8, +2.9]` | lower bound ≥ -2.0 pp | **PASS** |
-| **Learn Skill B** (`learned_B`, Python code) | **+23.4 pp** `[+19.1, +27.7]` | ≥ +5.0 pp, lower > 0 | **PASS** |
-| **General capabilities** (`general` vs M0) | **+24.6 pp** `[+19.4, +30.2]` | lower bound ≥ -2.0 pp | **PASS** |
-| **Numerical integrity** (init, projection, merge, reload, resume) | all checks passed | all `True` | **PASS** |
+```text
+new weight = W + (D − W)(I − QQᵀ)        W: old weight    D: what plain DoRA would use
+```
 
-**Read the gains with this in mind.** All models answer under a 512-token limit, and the untouched model often runs past it. On the items it did finish, it scored higher than the trained models (aerospace 79% vs 53%, code 84% vs 78%, `protected_replay` averaged over 3 seeds). Part of each measured gain is therefore learning to answer briefly. Those items are a selected subset, and a longer limit for the untouched model has not been tested. The retention comparisons are unaffected, since every method starts from the same `M_A`.
+**Replay.** 10% of the new training tokens are skill A examples, drawn from a set of 256.
 
-![Skill A retention across same-domain and distant-domain transfers](docs/figures/overlapped_vs_orthogonal_summary.png)
+**The gate.** Before each locked test, one model is named as the candidate. It is merged only if it passes every rule:
 
----
-
-## The Three-Round Study
-
-Every round kept the core evaluation harness frozen, fixed its rules before any test access, and reported negative results directly.
-
-1. **Round 1: Same domain (Aerospace A to Aerospace B, 83.5% gradient overlap in `Q`).**
-   Protection alone cut forgetting by about 70% compared to unconstrained sequential training (-2.2 pp vs -7.7 pp pooled). A same-rank random subspace (`random_q`, -6.8 pp) gave little benefit. The gate **rejected** `protected_s0` (-1.4 pp `[-3.8, +1.0]` crossed the -2.0 pp floor) and rolled back to `M_A`, proving the rollback path works.
-
-2. **Round 2: Dev-only ablations ([details](notebooks_2/README.md)).**
-   **SVD initialization was rejected.** Despite a machine-checked first-step optimality proof and lower early loss across all 9 seed pairs, the gap closed by update 40 with no final accuracy gain. Both `protected + replay` and a larger basis (`k ≤ 256`) improved final A by about 4 pp over protection alone, motivating a powered locked test of `protected + replay`.
-
-3. **Round 3: Distant domains (Aerospace A to Python Code Output B, [details](notebooks_3/README.md)).**
-   Even when Skill B shares no subject matter with aerodynamics, **76% to 78%** of its gradient still lands inside Skill A's top-128 subspace `Q` (compared to 5.0% for a random subspace). Plain sequential training still erodes Skill A by **-8.1 pp** (`[-10.3, -6.0]`), and almost all of it is real content forgetting rather than format loss.
-
-   On the locked test, **`protected_replay` was accepted.** It was the only method whose pooled 3-seed 95% lower bound stayed above -2.0 pp (`+0.1 pp [-1.6, +1.8]`). It held Skill A within -0.2 to +0.3 pp on all three seeds, trained to update 210 on every seed, and scored higher than sequential training on `B_hard` on all three seeds (+17.5 to +21.0 pp vs +14.0 to +16.5 pp), though each seed's 95% interval for that difference includes zero. Plain 10% replay did most of the average retention work (-0.3 pp pooled), but it was noisier across seeds and early-stopped at update 105 on seed 2, scoring 9.1 pp lower on Skill B than protected + replay on the same seed.
-
-| Method (Round 3 locked test, 3 seeds pooled) | Change in Skill A [95% CI] | Skill B Learned [95% CI] | Eligible Seeds |
-|---|---:|---:|---:|
-| Sequential (no protection) | -8.1 pp `[-10.3, -6.0]` | +22.2 pp `[+17.8, +26.5]` | 0 / 3 |
-| Random Q (control) | -8.2 pp `[-10.4, -6.2]` | +22.8 pp `[+18.9, +26.8]` | 0 / 3 |
-| Protected (DoRA + Q) | -3.4 pp `[-6.3, -0.5]` | +15.9 pp `[+1.4, +26.3]` | 1 / 3 |
-| Replay (10% A) | -0.3 pp `[-2.5, +2.0]` | +20.1 pp `[+14.8, +25.2]` | 3 / 3 |
-| **Protected + Replay** | **+0.1 pp `[-1.6, +1.8]`** | **+22.7 pp `[+18.1, +27.2]`** | **3 / 3** |
-
-![Orthogonal round: learning vs retention on locked tests](docs/figures/orthogonal_learning_vs_retention.png)
-
-![Gradient overlap inside Q and locked Skill A retention with 95% CIs](docs/figures/orthogonal_overlap_and_forgetting.png)
-
----
-
-## Verification and Rigor
-
-- **Formal proofs in Lean 4 ([`verification/`](verification/README.md)):** 112 machine-checked theorems (AI-assisted Lean 4 formalization, with zero `sorry` and no custom axioms, using only `propext`, `Classical.choice`, and `Quot.sound`), independently kernel-checked by `leanchecker` and Rust's `nanoda` (36,246 declarations). Covers complete-update protection (including why projecting `A` alone leaks `(diag(g) - I) W Q`), identity initialization, exact merge/forward equivalence, detached-norm gradients, Ky Fan / Eckart-Young, and first-step SGD optimality of SVD init. What is not proved (AdamW, FP16, accuracy) is listed explicitly.
-- **Independent data audits:** Aerospace answers are re-derived from Rankine-Hugoniot conservation laws and bisection (`pcl/data/audit.py`). Python code answers are verified by running every prompt program in a separate interpreter under two `PYTHONHASHSEED` values (`notebooks_3/pclo/audit.py`).
-- **Automated tests:** Full `pytest` suites across `tests/`, `notebooks_2/tests/`, and `notebooks_3/tests/`, including three miniature end-to-end studies on an offline Qwen3 and parity checks against pinned `peft==0.18.0`.
-
----
-
-## What Is Built and What Comes Next
-
-With the continual learning and gated merge core verified, the next phase builds the autonomous Watch Tower outer loop for Hive.
-
-| Component | Status | Location / Next Step |
+| Rule | Compared with | Needs |
 |---|---|---|
-| Protected DoRA + Replay fine-tuning | **Built and Gate-Accepted** | `pcl/protected_dora.py`, `pcl/train.py`, `pcl/protection.py` |
-| Hash-locked registry, gates, and rollback | **Built and Run** | `pcl/registry.py`, `pcl/study.py`, `configs/gates.yaml` |
-| Verified weight-patch merges | **Built and Run** | `pcl/merge.py`, `pcl/merge_workflow.py` |
-| Formal Lean 4 verification | **Verified (112 theorems)** | `verification/` |
-| Skill-gap and regression detection | Next (Watch Tower v1) | Ingest Hive traces, fixed regression floor, judge catch-rate logging |
-| Anti-gaming and honesty layer | Next (Watch Tower v1) | External deterministic AST/diff analyser and proper-scoring calibration |
-| Multi-skill scaling (`N > 2`) | Next (Watch Tower v1) | Incremental residual `Q` growth, capacity ceilings, and routed adapters |
-| Autonomous Hive integration | Next (Watch Tower v1) | Replace manual Kaggle notebooks with an always-on Watch Tower runner |
+| `kept_A`: keep the old skill | `M_A` | low end of the 95% interval ≥ −2 pp |
+| `learned_B`: learn the new skill | `M_A` | at least +5 pp, and low end above 0 |
+| `general`: keep simple general tasks (arithmetic, copying, counting) | `M0` | low end ≥ −2 pp |
+| `numerical`: save, reload and merge correctly | | all checks pass |
+
+Two rules hold throughout:
+
+1. **The judge sits outside the loop.** The test files, rules and candidate are hash-locked before any locked test is scored, and nothing being trained can touch them.
+2. **Every merge is checked and can be undone.** The live, exported and merged models must agree within preset FP16 tolerances, and a reloaded patch must match its stored hashes exactly.
 
 ---
 
-## Repository Layout and Local Development
+## The three rounds
+
+Full reports for every round, with every seed, are in [`results/`](results). If you came from a write-up that describes two rounds, those are the two with locked tests: Rounds 1 and 3 here.
+
+### Round 1: two aerospace skills (rejected)
+
+High-speed flow questions first, then low-speed flow questions. The candidate was protection alone, on seed 0.
+
+| Method (locked test, 3 seeds pooled) | Change in skill A [95% CI] | Skill B learned [95% CI] |
+|---|---:|---:|
+| Plain training (`sequential`) | −7.7 pp `[−10.8, −4.3]` | +30.1 pp `[+25.2, +34.9]` |
+| Random directions, control (`random_q`) | −6.8 pp `[−9.1, −4.5]` | +30.4 pp `[+26.2, +34.6]` |
+| Protection (`protected`) | −2.2 pp `[−4.2, −0.2]` | +28.0 pp `[+23.5, +32.5]` |
+| Replay, 10% (`replay`) | −1.3 pp `[−3.3, +0.7]` | +29.6 pp `[+25.3, +33.8]` |
+
+Protection cut the average forgetting by about 70%. Protecting the same number of random directions gave little benefit, so the choice of directions matters. The candidate itself scored −1.4 pp `[−3.8, +1.0]`. Its low end is below −2, so the gate **rejected** it and kept `M_A`. ([report](results/round1/report.md))
+
+### Round 2: what to try next (dev data only)
+
+- **Starting the adapter from an SVD of the new skill's gradient** lowered the early loss in all 9 paired runs, but most of that gap was gone by update 40 and the final accuracy was no better.
+- **Adding replay to protection** kept 4.2 pp more of skill A than protection alone. **Protecting up to 256 directions** kept 4.0 pp more.
+
+These are dev results, so they only chose what to test next. ([runbook](notebooks_2/README.md), [report](results/round2_dev/report.md))
+
+### Round 3: aerospace, then Python (accepted)
+
+The new skill here is saying what a short Python program prints. I picked it to get far away from aerospace. It didn't land as far away as I expected: **76% to 78%** of its gradient still falls inside the directions protected for aerospace, against 83% to 84.5% for the second aerospace skill and 5% for random directions.
+
+![Share of each skill's gradient inside the protected directions](docs/figures/gradient_overlap.png)
+
+| Method (locked test, 3 seeds pooled) | Change in skill A [95% CI] | Skill B learned [95% CI] | Seeds that met the dev rule |
+|---|---:|---:|---:|
+| Plain training (`sequential`) | −8.1 pp `[−10.3, −6.0]` | +22.2 pp `[+17.8, +26.5]` | 0 / 3 |
+| Random directions, control (`random_q`) | −8.2 pp `[−10.4, −6.2]` | +22.8 pp `[+18.9, +26.8]` | 0 / 3 |
+| Protection (`protected`) | −3.4 pp `[−6.3, −0.5]` | +15.9 pp `[+1.4, +26.3]` | 1 / 3 |
+| Replay, 10% (`replay`) | −0.3 pp `[−2.5, +2.0]` | +20.1 pp `[+14.8, +25.2]` | 3 / 3 |
+| **Protection + replay (`protected_replay`)** | **+0.1 pp `[−1.6, +1.8]`** | **+22.7 pp `[+18.1, +27.2]`** | **3 / 3** |
+
+The candidate was protection + replay on seed 0, and the gate **accepted** it:
+
+| Rule | Result [95% CI] | Needed | |
+|---|---|---|---|
+| `kept_A` (4,000 questions) | **+1.8 pp** `[+0.8, +2.9]` | low end ≥ −2 pp | **PASS** |
+| `learned_B` (1,000 questions) | **+23.4 pp** `[+19.1, +27.7]` | ≥ +5 pp, low end > 0 | **PASS** |
+| `general` (500 questions) | **+24.6 pp** `[+19.4, +30.2]` | low end ≥ −2 pp | **PASS** |
+| `numerical` | all checks passed | all pass | **PASS** |
+
+**What did protection add on top of replay?** Mostly steadiness. Protection + replay is the only method whose whole pooled interval stays above −2 pp, and its three seeds landed between −0.2 and +0.3 pp on skill A. On the new skill, the gap to plain replay comes from one seed: on seed 2, replay kept an early checkpoint (update 105 instead of 210) and learned 9.1 pp less. If you can store old examples, replay is the first thing to try.
+
+Protection alone looks weak on the new skill for a similar reason. On seed 1, only its two earliest checkpoints met the old-skill rule on dev, so an early one was kept (update 35), before it had learned much.
+
+![Old-skill change against new-skill gain in Round 3, 3-seed averages](docs/figures/learning_vs_retention_round3.png)
+
+([runbook](notebooks_3/README.md), [full report](results/round3/report.md), [gate summary](results/round3/summary.md), [overlap probe](results/round3/probe_report.md))
+
+---
+
+## Limits
+
+- **Small and synthetic.** One model, one adapter setup, two skills at a time, three seeds. Test questions come from the same templates as the training questions, so this says nothing about new kinds of question.
+- **The old skill is weak.** `M_A` gets only about 29% right. In the Round 3 test, 200 of the 1,000 questions ask whether a formula applies, and every method still got almost all of those right. The forgetting happens in the 800 calculation questions: `M_A` gets 78 to 92 of them, and plain training leaves only 3 to 7. A 2-point margin is therefore a fair share of what there was to lose.
+- **Answers are capped at 512 tokens.** This does not explain the changes measured from `M_A`, which already finished almost every answer in time (at most 2% of its code answers and none of its aerospace answers hit the cap). It does matter when comparing skills with `M0`, which hit the cap on 70% of aerospace and 40% of code answers. On the answers it did finish, `M0` scored higher than `protected_replay` (65% vs 61% on aerospace, 84% vs 78% on code, averaged over 3 seeds). Those answers are a selected subset, and I have not tested `M0` with a longer cap.
+- **The gate judges one model, not a method.** The pooled intervals are exploratory. The same method on seed 1 scored +1.8 pp `[−2.2, +6.0]` on general tasks, so it would have just missed that rule.
+- **Picking the checkpoint is noisy.** Each run keeps the checkpoint that learns the new skill best while staying within the old-skill limit, judged on only 200 dev questions per skill. The locked tests are separate questions, so the scores are fair, but part of the gap between methods on the new skill comes from which checkpoint was kept.
+- **The accepted model needed the larger test.** On the regular 1,000 questions its interval was `[−2.1, +2.7]`. The 4,000-question test was planned before the round for exactly this reason, as explained in the [Round 3 runbook](notebooks_3/README.md#fixed-in-advance-configscodeyaml).
+- **I set my own rules.** They were hash-locked before each locked test but not registered with an outside body. This repo's public history starts on 2 November 2026, after the Round 1 test (27 October), so it can't back up the timing for Round 1. The Round 3 rules were committed on 2 December, before its locked test on 23 December.
+- **One planned change was used in Round 3.** In the first check, one seed already scored 60.5% on the code skill against a 60% ceiling, so every code set was rebuilt with harder programs. The rules allowed that change in advance, and it was made before any code training.
+- **No head-to-head with other methods yet.** The papers below have not been run on this setup.
+
+The counts for calculation questions and for answers that hit the cap come from the saved model answers, which are not in this repo.
+
+---
+
+## Related work
+
+None of the pieces are new, and these papers came first:
+
+- **Replaying a few old examples** is a strong baseline: [On Tiny Episodic Memories in Continual Learning](https://arxiv.org/abs/1902.10486).
+- **Keeping updates away from directions old tasks use:** [GPM](https://arxiv.org/abs/2103.09762) does this to gradients and [Adam-NSCL](https://arxiv.org/abs/2103.07113) to Adam's update.
+- **The same idea for LoRA:** [O-LoRA](https://arxiv.org/abs/2310.14152) keeps each task's subspace separate, and [SPACE-LoRA](https://arxiv.org/abs/2609.34453) projects LoRA's input matrix away from directions that matter for old tasks.
+
+Here the projection covers a full [DoRA](https://arxiv.org/abs/2402.09353) update. DoRA also rescales each row of the old weight, so projecting `A` alone would still let the protected directions change. I make no claim to be the first to do this.
+
+---
+
+## How it was checked
+
+- **Lean 4 proofs ([`verification/`](verification/README.md)).** 112 theorems, written with AI assistance and checked by machine: no `sorry`, no custom axioms, and re-checked by `leanchecker` and by `nanoda`, a separate checker written in Rust. They cover the algebra: the full update leaves `Q` untouched, the merged weight equals the trained one, and the SVD start is the best possible first step for plain gradient descent. They use exact arithmetic and **say nothing about accuracy or forgetting**.
+- **Independent answer checks.** Aerospace answers are re-derived from conservation laws (`pcl/data/audit.py`). Every Python program is run in a separate interpreter, and its output must match the stored answer (`notebooks_3/pclo/audit.py`).
+- **Automated tests.** Unit tests, parity checks against `peft==0.18.0`, and each round in miniature on a tiny model.
+
+---
+
+## What is built and what comes next
+
+| Part | Status | Where, or what it needs |
+|---|---|---|
+| Protected DoRA + replay training | **Built, passed the gate** | `pcl/protected_dora.py`, `pcl/train.py`, `pcl/protection.py` |
+| Hash-locked registry, gate and rollback | **Built and used** | `pcl/registry.py`, `pcl/study.py`, `configs/gates.yaml` |
+| Checked merges stored as weight patches | **Built and used** | `pcl/merge.py`, `pcl/merge_workflow.py` |
+| Lean 4 proofs | **Checked** | `verification/` |
+| Noticing weak skills and regressions | Next | read Hive's traces, with a fixed floor for regressions |
+| Protection against gaming the tests | Next | an outside checker that models can't influence, and calibration scores |
+| More than two skills | Next | grow `Q` skill by skill and find where it runs out of room |
+| Running inside Hive | Next | replace the manual Kaggle notebooks with an always-on runner |
+
+Smaller experiments on the list: score `M0` with a longer answer cap, try less than 10% replay, and compare directly with methods such as GPM and O-LoRA.
+
+---
+
+## Repository layout and local use
 
 | Path | Contents |
 |---|---|
-| `pcl/` | Core package: Protected DoRA (`docs/dora_protocol.md`), protection basis `Q`, exact-resume training, verified merges, immutable registry, gates, reports |
-| `pcl/data/` | Aerospace generator, independent conservation-law audit, unit-aware grader, grouped splits |
-| `configs/` | Model, data, training, protection, and gate configs |
-| `notebooks/` | NB0 to NB6: Main study (Aerospace A to B), built by `scripts/build_notebooks.py` |
-| `notebooks_2/` | NB7 to NB9 + `pclx`: Dev ablations (SVD init, `protected_replay`, `k ≤ 256`) |
-| `notebooks_3/` | NB10 to NB13 + `pclo`: Orthogonal round (Aerospace A to Python code B, 4,000-item gate) |
-| `verification/` | Lean 4.35.0 formal proofs and independent kernel audit (`verify.ps1`) |
-| `tests/` | Unit tests, PEFT 0.18.0 parity checks, and miniature end-to-end study |
+| `pcl/` | Core package: protected DoRA ([protocol](docs/dora_protocol.md)), training, merges, registry, gate, reports |
+| `pcl/data/` | Aerospace question generator, answer checks, grader, splits |
+| `configs/` | Model, data, training, protection and gate settings |
+| `notebooks/` | NB0 to NB6: Round 1 |
+| `notebooks_2/` | NB7 to NB9 and the `pclx` package: Round 2 |
+| `notebooks_3/` | NB10 to NB13 and the `pclo` package: Round 3 |
+| `results/` | The reports each round produced |
+| `scripts/` | Notebook builder, and `make_figures.py`, which redraws the figures from `results/` |
+| `verification/` | Lean 4 proofs |
+| `tests/` | Unit tests, PEFT parity checks and the miniature study |
 
 ```bash
 python -m pip install -e ".[model,test,reference]"
-python -m pytest -q -m "not slow"          # quick suite
-python -m pytest -q                        # full suite incl. miniature study
-python -m pytest -q notebooks_3/tests      # orthogonal round suite
+python -m pytest -q -m "not slow"          # quick tests
+python -m pytest -q                        # also the Round 1 study in miniature
+python -m pytest -q notebooks_2/tests      # Round 2 add-on
+python -m pytest -q notebooks_3/tests      # Round 3 add-on
 ```
 
 <details>
-<summary><b>Round 2 Dev Figures (SVD init and aerospace ablations)</b></summary>
+<summary><b>Round 2 figures (dev data)</b></summary>
 
 <br>
 
-**Aerospace follow-up (dev200):** learning vs retention at the final update.
+**Old skill against new skill at the final update.** The labels are the method names used in the code.
 ![Change in skill A against skill B learned at the final update, for each method](docs/figures/learning_vs_retention.png)
 
-**Early training loss:** SVD initialization vs Kaiming pair (same data order). The gap closes by update 40.
-![Training loss over the first 60 updates, SVD initialization against Kaiming](docs/figures/early_training_loss.png)
+**Early training loss.** Starting from the SVD (`_svd`) against the usual Kaiming start, same data order. Most of the gap is gone by update 40.
+![Training loss over the first 60 updates, SVD start against Kaiming start](docs/figures/early_training_loss.png)
 
-**Gradient concentration:** share of skill-B gradient energy in top singular directions vs a random subspace.
-![Share of skill-B gradient energy captured by the top singular directions, per seed](docs/figures/gradient_concentration.png)
+**How concentrated the new skill's gradient is.** A few directions hold most of it, which is why the SVD start looked promising.
+![Share of skill B gradient energy captured by the top directions, per seed](docs/figures/gradient_concentration.png)
 
 </details>
 
@@ -134,7 +213,7 @@ python -m pytest -q notebooks_3/tests      # orthogonal round suite
 
 <br>
 
-Each notebook discovers attached inputs by content marker and resumes bit-exactly across sessions (`SESSION_HOURS` in cell 1).
+Each notebook finds its attached inputs by content and picks up from its last checkpoint in the next session (`SESSION_HOURS` in cell 1). The table covers Round 1.
 
 | Notebook | GPU | Internet | Attach | Run until |
 |---|---|---|---|---|
@@ -146,21 +225,22 @@ Each notebook discovers attached inputs by content marker and resumes bit-exactl
 | `NB5_freeze` | none | OFF | code, model, NB2, all NB3 & NB4 | prints `NB5 done` |
 | `NB6_test_and_decide` | T4 x2 | OFF | code, model, NB0, NB2, NB5, all NB3/NB4, earlier NB6 | renders report |
 
-Runbooks for the follow-up and orthogonal rounds live in [`notebooks_2/README.md`](notebooks_2/README.md) (NB7 to NB9) and [`notebooks_3/README.md`](notebooks_3/README.md) (NB10 to NB13).
+The runbooks for Rounds 2 and 3 are [`notebooks_2/README.md`](notebooks_2/README.md) (NB7 to NB9) and [`notebooks_3/README.md`](notebooks_3/README.md) (NB10 to NB13).
 
 </details>
 
 <details>
-<summary><b>Protocol Details and Limits</b></summary>
+<summary><b>Exact settings</b></summary>
 
 <br>
 
-- **Protocol:** `Qwen/Qwen3-4B-Instruct-2507` (FP16 base weights on T4, FP32 adapter math, greedy decoding, 512 tokens, 2,000 train items per skill, DoRA rank 8 and alpha 16 on `q_proj` and `v_proj`). Full specification in [`docs/dora_protocol.md`](docs/dora_protocol.md).
-- **Merged weight patches:** Only `q_proj` and `v_proj` tensors change (~0.9 GB per stage instead of 8 GB), stored with full-model SHA-256 hashes so every reload is bit-identical.
-- **Limits:** The data is synthetic and train and test share question templates. Skill A is weak in absolute terms (about 29%), most of it from the yes/no question family. Two skills (even across distant domains) do not yet show long-horizon `N`-skill behavior where `Q` capacity (`k ≤ 128`) saturates. A third skill, multi-skill consolidation, and comparisons against prior continual-learning baselines (O-LoRA, LoRA-Null) are planned for the next stage. Three-seed pooled intervals are exploratory, and the formal accept/reject gate applies only to the single preregistered primary candidate.
+- **Model:** `Qwen/Qwen3-4B-Instruct-2507`, FP16 base weights on T4 GPUs, greedy decoding, up to 512 tokens.
+- **Adapter:** DoRA, rank 8, alpha 16, on `q_proj` and `v_proj` in all 36 layers, with FP32 adapter maths. The full definition is in [`docs/dora_protocol.md`](docs/dora_protocol.md).
+- **Training data:** 2,000 questions per skill.
+- **Merged models:** only the `q_proj` and `v_proj` tensors change, so each stage is stored as a patch of about 0.9 GB instead of 8 GB, with hashes of the full model.
 
 </details>
 
 ## License
 
-See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE).

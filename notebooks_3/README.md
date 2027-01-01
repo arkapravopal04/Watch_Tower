@@ -1,4 +1,19 @@
-# Orthogonal round: aerospace, then Python code output
+# Round 3: aerospace, then Python code output
+
+> **Finished: the candidate, protection + replay on seed 0, was accepted.** Skill A +1.8 pp `[+0.8, +2.9]` on the
+> 4,000-question gate test, skill B +23.4 pp `[+19.1, +27.7]`, general +24.6 pp `[+19.4, +30.2]`.
+>
+> Answers to the three questions below:
+> 1. 76% to 78% of the code gradient falls inside A's protected subspace, against 83% to 84.5% for the aerospace skill
+>    B and 5% for a random subspace. The two skills are far apart in subject, but not for the model.
+> 2. Yes. Plain training still loses 8.1 pp of skill A `[−10.3, −6.0]`.
+> 3. Yes. Protection + replay kept A within the gate while learning the new skill. Replay alone came close.
+>
+> Full numbers: [gate summary](../results/round3/summary.md), [report](../results/round3/report.md) and
+> [overlap probe](../results/round3/probe_report.md).
+>
+> The rest of this page is the plan and runbook, in the words used before the results were in. "Main study" means
+> Round 1. The code calls this the "orthogonal round" because the two skills were expected to be far apart.
 
 The main study taught two skills from one domain, compressible-flow and then low-speed aerodynamics.
 They overlap heavily: in NB7, a median of about 83% of the skill-B gradient fell inside skill A's
@@ -43,8 +58,9 @@ then the exception's class name: ZeroDivisionError, TypeError, IndexError, KeyEr
 two templates able to raise two different ones. This plays the role of the aerospace skills' "does the
 formula apply?" and "missing input" questions.
 
-`test_hard` uses longer programs and a few structures training never shows (`reverse()`, `f(f(n))`, larger
-nested ranges): a test of generalization within the templates. Train, dev and test share templates, with
+`test_hard` was planned as a harder split, with longer programs and a few structures training would never show
+(`reverse()`, `f(f(n))`, larger nested ranges). After the difficulty change described below, **every split uses those
+harder settings**, so in this round `test_hard` is a second sample of the same kind of question, not a harder test. Train, dev and test share templates, with
 different programs: this is in-template generalization, like the aerospace skills' shared equation families.
 
 Each training answer is a short trace and the final line. The generator (`pclo/programs.py`) computes
@@ -69,6 +85,12 @@ NB10 copies this file into the data root's marker; any edit after NB10 needs a n
 | Allowed changes if the probe says Stop | `difficulty: hard`, or the next smaller `eval_batch_size`; at most 2 reruns; every report kept; overlap never triggers a change |
 | Learnability stop | seed 0's sequential run must gain ≥ 5 pp on code dev; otherwise the round stops with no retuning |
 | Reading of the outcome | sequential's pooled A interval below −2 pp: forgetting present; above: absent (protection cannot be assessed); otherwise inconclusive. Method-level: the primary method's pooled A lower bound ≥ −2 pp, reported next to the single-seed gate |
+
+**The one change that was used.** The first probe stopped: seed 0's M_A already scored 60.5% on code dev200, just over
+the 60% ceiling (seeds 1 and 2: 58.0% and 58.5%). `difficulty` was changed from `normal` to `hard`, which draws every
+split with the harder settings, and NB10 was rerun from scratch. That is rerun 1 of the 2 allowed. The second probe
+passed in every seed (44.5% to 51.5%), and only then did any code training start. The harder programs are longer, so the
+runs ended up using almost the full 1M tokens (240 to 243 updates), not "fewer tokens" as planned above.
 
 **Why a separate gate test.** `kept_A` needs a 95% lower bound of at least −2 pp. On 1,000 A items the
 interval is about ±2.4 pp, so only a candidate measured above zero could pass. On 4,000 items it is about

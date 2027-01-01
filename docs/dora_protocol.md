@@ -1,7 +1,7 @@
 # DoRA protocol
 
-The implementation uses **DoRA** in place of traditional LoRA. Kaggle is
-the intended GPU runtime; local CPU runs check engineering correctness.
+All training here uses **DoRA** instead of plain LoRA. The study ran on Kaggle GPUs;
+local CPU runs only check that the code is correct.
 
 For a PyTorch weight `W` of shape `(out, in)`, define:
 
@@ -29,8 +29,8 @@ Row norms are computed with gradients detached, following the reduced-overhead
 DoRA formulation. Dense direction temporaries are chunked by output row and
 discarded. The forward path projects inputs and uses factorized directional
 updates, never a dense input projector. It also needs an FP32 base projection
-for the magnitude contribution. This costs more than ordinary LoRA: measure
-memory, throughput and checkpointing on Kaggle before scheduling the study.
+for the magnitude contribution, so it costs more memory and time than ordinary LoRA.
+The pilot (NB2) measures both.
 
 Exports contain `A_eff`, `B`, scale, Q, **and row gains**. They must be applied
 to the exact recorded base. Resume files instead preserve raw A/B/m, Q,
@@ -42,7 +42,7 @@ A verified merge is published as a **weight patch**: the stored q/v weights of
 the merged model (relative to the pinned M0, cumulative across stages), its
 full tensor hashes, the effective adapter and the merge validation. Loading
 copies the stored tensors onto M0 and re-checks every hash, so M_A and every
-candidate are bit-identical across Kaggle sessions without 8 GB model copies.
+candidate have identical stored weights across Kaggle sessions, without 8 GB model copies.
 
 The tests cover the standard DoRA equation, initial identity, A/B/m gradients,
 frozen bases, magnitude-only protection changes, Adam steps, effective export,

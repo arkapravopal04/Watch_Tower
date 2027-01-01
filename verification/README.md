@@ -1,5 +1,11 @@
 # Lean verification of protected DoRA and the SVD initializer
 
+**In plain words.** These proofs check the algebra behind the method with a computer. They show that the whole DoRA
+update leaves the protected directions unchanged, that the merged weight equals the trained one, and that starting the
+adapter from an SVD gives the best possible first step for plain gradient descent. They use exact arithmetic and say
+**nothing about accuracy or forgetting**: those were measured, in [`results/`](../results). See
+[What is NOT proved](#what-is-not-proved-read-before-citing-any-of-this).
+
 **Status (25 December 2026): verified.** `verify.ps1 -IndependentCheck` passes
 with Lean 4.35.0 and Mathlib pinned to commit
 `56a005855ea17e0b0958f73ec801ae140b0a1679`:
@@ -38,7 +44,7 @@ Exact real matrices, with PyTorch's `(out, in)` layout, matching
 | `detachedWeight W B A s g Q` | the same weight with `g` held fixed | gradients with row norms detached (`@torch.no_grad()`) |
 | `rowNorm W i ≠ 0` | nonzero base rows | `direction_norm` rejects norms `<= 1e-12` |
 | `SpectralData H` | orthonormal right singular vectors `V` of `H`; `eig` holds σᵢ² | `torch.linalg.svd(H).Vh` (exact arithmetic) |
-| `svdInit sd s c` | proposed initializer `A = c V_sᵀ` | **not implemented** in `pcl/` |
+| `svdInit sd s c` | initializer `A = c V_sᵀ` | not in `pcl/`; implemented in `notebooks_2/pclx/svd_init.py` |
 
 `frob2 M` is `‖M‖_F²`. `frob2_eq_norm_sq` proves it equals the square of
 Mathlib's own Frobenius norm. `IsTopSet e s` says the index set `s` holds the
@@ -195,9 +201,9 @@ From the repository root:
 .\verification\verify.ps1 -IndependentCheck  # also leanchecker + nanoda (~15 min, ~200 MB temporary export)
 ```
 
-The toolchain is the official portable Lean 4.35.0 under
-`outputs/lean-tools/lean-4.35.0-windows`, and the Mathlib cache sits in
-`outputs/lean-tools/mathlib-cache`. Nothing is installed globally.
+The script is for Windows PowerShell and needs Lean 4.35.0, which is not stored in this repo. Either have `lake` on
+your PATH (for example through `elan`, which reads `lean-toolchain`), or unpack the official Windows release into
+`outputs/lean-tools/lean-4.35.0-windows`. The Mathlib cache goes to `outputs/lean-tools/mathlib-cache`.
 
 ## Files
 
